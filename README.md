@@ -39,6 +39,8 @@ Every successfully opened repository or worktree is added to the Projects sideba
 
 **Overview** shows the current branch and local working-tree statistics, followed by the rendered README. When GitHub CLI can access a GitHub remote, repository stars, forks and description appear as they load. Local information stays available without GitHub.
 
+The README preview supports GitHub-style Markdown, tables, task lists, alerts, footnotes, highlighted code, and Mermaid diagrams. Links can jump to headings or open local files in **Files**. Use **Load remote images** to display external images and badges, or **View source** to inspect the original file. GitDesk looks in `.github`, the repository root, then `docs` for a Markdown or plain-text README.
+
 **Files** browses folders and previews UTF-8 files with syntax highlighting, without editing them. Enter a filename or path fragment and press Enter to search the project; clearing the search and pressing Enter restores the root folder. Search is limited to 500 matches and 10,000 folders. Previews are limited to 512 KB and 2,000 lines; binary files and symbolic links are not opened.
 
 ## Working with a repository

@@ -1,6 +1,7 @@
 mod git;
 mod github;
 mod project;
+mod readme;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -124,7 +125,7 @@ struct GitHubThread {
 
 enum Update {
     Opened(git::Result<(PathBuf, Snapshot)>),
-    Project(git::Result<(Option<String>, Vec<project::Entry>)>),
+    ReadmeLink(git::Result<project::LinkPreview>),
     Folder(git::Result<Vec<project::Entry>>),
     File(git::Result<(PathBuf, project::Highlighted)>),
     Settings(git::Result<Entries>, git::Result<()>),
@@ -225,9 +226,8 @@ struct Desk {
     workspace: Workspace,
     recent: Vec<PathBuf>,
     github_stats: Option<github::Stats>,
-    stats_status: String,
     stats_task: Latest<(PathBuf, git::Result<github::Stats>)>,
-    readme: Option<String>,
+    readme: readme::Readme,
     folder: PathBuf,
     file_search: TextEdit,
     files: Vec<project::Entry>,
@@ -271,9 +271,8 @@ impl Desk {
             workspace: Workspace::default(),
             recent: project::load_recent(),
             github_stats: None,
-            stats_status: String::new(),
             stats_task: Latest::default(),
-            readme: None,
+            readme: readme::Readme::default(),
             folder: PathBuf::new(),
             file_search: TextEdit::new(""),
             files: Vec::new(),
@@ -363,13 +362,68 @@ impl Desk {
         }
     }
 
-    fn load_project(&mut self) {
+    fn load_readme(&mut self, refresh: bool) {
+        if self
+            .workspace
+            .snapshot
+            .as_ref()
+            .is_some_and(|data| data.bare)
+        {
+            return;
+        }
+        if let Some(root) = self.workspace.selected.clone() {
+            self.readme.load(root, refresh);
+        }
+    }
+
+    fn open_readme_link(&mut self, url: &str, tx: &mut Tx) {
+        if readme::web_url(url).is_some()
+            || url
+                .split_once(':')
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto"))
+        {
+            if let Err(error) = tx.open_url(url) {
+                self.workspace.notice = error.to_string();
+            }
+            return;
+        }
+        let Ok(Some(doc)) = &self.readme.document else {
+            return;
+        };
+        let file = readme::relative_path(&doc.path, url);
+        if url.starts_with('#') || file.as_deref() == Some(doc.path.as_path()) {
+            match readme::fragment(url) {
+                Some(fragment) if !fragment.is_empty() && fragment != "top" => {
+                    if let Some(key) = doc
+                        .markdown
+                        .as_ref()
+                        .and_then(|md| md.anchors.get(&fragment))
+                    {
+                        tx.scroll_key_to(key, 12.0);
+                    } else {
+                        self.workspace.notice = format!("README heading not found: {fragment}");
+                    }
+                    return;
+                }
+                _ => {
+                    tx.scroll_to_instant(readme::SCROLL_KEY, 0.0, 0.0);
+                    return;
+                }
+            }
+        }
+        if let Some(file) = file {
+            self.open_readme_file(file);
+        } else {
+            self.workspace.notice = "This README link could not be opened.".into();
+        }
+    }
+
+    fn open_readme_file(&mut self, file: PathBuf) {
         let Some(root) = self.workspace.selected.clone() else {
             return;
         };
-        self.start("Loading project?", move || {
-            let readme = project::readme(&root);
-            Update::Project(project::entries(&root, Path::new("")).map(|entries| (readme, entries)))
+        self.start("Opening README file…", move || {
+            Update::ReadmeLink(project::link_preview(&root, file))
         });
     }
 
@@ -591,7 +645,9 @@ impl Desk {
     }
 
     fn refresh(&mut self) {
-        if self.tab == Tab::Diff(DiffMode::Compare) && self.comparison.compared {
+        if self.tab == Tab::Home && !self.busy {
+            self.load_readme(true);
+        } else if self.tab == Tab::Diff(DiffMode::Compare) && self.comparison.compared {
             self.compare_branches();
         } else {
             self.select_tab(self.tab);
@@ -701,7 +757,7 @@ impl Desk {
         self.tab = tab;
         self.comparison.picker = None;
         if tab == Tab::Home {
-            self.load_project();
+            self.load_readme(false);
         } else if tab == Tab::Files {
             self.open_folder(self.folder.clone());
         } else if tab == Tab::GitHub {
@@ -780,18 +836,10 @@ impl Desk {
     }
 
     fn poll(&mut self) -> bool {
+        let readme_changed = self.readme.poll();
         let stats_changed = if let Some((path, result)) = self.stats_task.take() {
             if self.workspace.selected.as_ref() == Some(&path) {
-                match result {
-                    Ok(stats) => {
-                        self.github_stats = Some(stats);
-                        self.stats_status.clear();
-                    }
-                    Err(_) => {
-                        self.github_stats = None;
-                        self.stats_status = "GitHub statistics unavailable".into();
-                    }
-                }
+                self.github_stats = result.ok();
                 true
             } else {
                 false
@@ -800,7 +848,7 @@ impl Desk {
             false
         };
         let Some(update) = self.task.take() else {
-            return stats_changed;
+            return stats_changed || readme_changed;
         };
         self.busy = false;
         match update {
@@ -812,11 +860,7 @@ impl Desk {
                         self.save_projects();
                     }
                     self.github_stats = None;
-                    self.stats_status = if snapshot.remotes.is_empty() {
-                        "Local repository".into()
-                    } else {
-                        "Loading GitHub statistics...".into()
-                    };
+                    self.stats_task.cancel();
                     if !snapshot.remotes.is_empty() {
                         let repo = path.clone();
                         self.stats_task.request((), move |()| {
@@ -824,7 +868,7 @@ impl Desk {
                             (repo, stats)
                         });
                     }
-                    self.readme = None;
+                    self.readme.reset();
                     self.folder = PathBuf::new();
                     self.file_search = TextEdit::new("");
                     self.files.clear();
@@ -854,17 +898,22 @@ impl Desk {
                     self.recovery = None;
                     self.selected_commit = None;
                     self.tab = Tab::Home;
-                    self.load_project();
+                    self.load_readme(false);
                 }
                 Err(e) => {
                     self.opening = true;
                     self.workspace.notice = e;
                 }
             },
-            Update::Project(result) => match result {
-                Ok((readme, entries)) => {
-                    self.readme = readme;
-                    self.files = entries;
+            Update::ReadmeLink(result) => match result {
+                Ok(preview) => {
+                    self.tab = Tab::Files;
+                    self.folder = preview.folder;
+                    self.file_search = TextEdit::new("");
+                    self.files = preview.entries;
+                    (self.selected_file, self.file_lines) = preview
+                        .file
+                        .map_or_else(Default::default, |(path, lines)| (Some(path), lines));
                     self.workspace.notice.clear();
                 }
                 Err(error) => self.workspace.notice = error,
@@ -1071,7 +1120,9 @@ fn main() {
     rune::run(AppSpec {
         min_size: Some(MIN_WINDOW_SIZE),
         setup: Some(|s: &mut Desk, waker| {
-            s.task.set_waker(waker);
+            s.task.set_waker(waker.clone());
+            s.stats_task.set_waker(waker.clone());
+            s.readme.set_waker(waker);
         }),
         poll: Some(|s: &mut Desk, _, _| s.poll()),
         on_key: Some(Desk::key),

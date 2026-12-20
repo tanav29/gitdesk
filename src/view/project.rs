@@ -1,114 +1,327 @@
-use super::{ACCENT, Desk, INK, MUTED, RAIL, button, color, divider, heading, label, scroll_list};
+use super::{
+    ACCENT, Desk, INK, MUTED, PAGE, RAIL, RULE, button, color, divider, heading, label, scroll_list,
+};
 use crate::git::Snapshot;
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use rune::{El, Family, TextStyle, col, row, text};
-use rune_kit::{ButtonVariant, Kit, TextInput};
+use crate::readme::{Document, RemoteImages, SCROLL_KEY};
+use rune::{Color, Cursor, El, Family, Icon, TextStyle, col, icon, memo, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle, TextInput, glyphs,
+};
+
+static BRANCH: Icon = Icon {
+    name: "gitdesk-branch",
+    view: 16.0,
+    body: r#"<path d="M4.5 4.5v7M4.5 9.5h3a4 4 0 0 0 4-4v-1" stroke="currentColor" stroke-linecap="round"/><circle cx="4.5" cy="3" r="1.5" stroke="currentColor"/><circle cx="4.5" cy="13" r="1.5" stroke="currentColor"/><circle cx="11.5" cy="3" r="1.5" stroke="currentColor"/>"#,
+};
+
+static REMOTE: Icon = Icon {
+    name: "gitdesk-remote",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor"/><ellipse cx="8" cy="8" rx="2.7" ry="6" stroke="currentColor"/><path d="M2 8h12" stroke="currentColor"/>"#,
+};
 
 pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
-    let title = s
-        .workspace
-        .selected
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Project".into());
-    let stats = format!(
-        "{}  ·  {} changed  ·  {} branches  ·  {} remotes",
-        data.branch,
-        data.changes.len(),
-        data.branches.len(),
-        data.remotes.len()
+    let changes = data.changes.len();
+    let (status_icon, status, status_color) = if data.bare {
+        (&glyphs::FOLDER, "Bare repository".into(), MUTED)
+    } else if changes == 0 {
+        (k.glyph.check, "Working tree clean".into(), super::ADDED)
+    } else {
+        let changed = if changes == 1 {
+            "changed file"
+        } else {
+            "changed files"
+        };
+        (&glyphs::FILE_TEXT, format!("{changes} {changed}"), INK)
+    };
+    let branches = data.branches.len();
+    let remotes = data.remotes.len();
+    let mut summary = col().px(4.0).gap(8.0).child(
+        row()
+            .gap(18.0)
+            .center_y()
+            .child(status_item(status_icon, status, status_color))
+            .child(status_item(
+                &BRANCH,
+                count_label(branches as u64, "branch", "branches"),
+                MUTED,
+            ))
+            .child(status_item(
+                &REMOTE,
+                count_label(remotes as u64, "remote", "remotes"),
+                MUTED,
+            )),
     );
-    let mut body = col()
-        .gap(12.0)
-        .child(label("Project", 12.0, 600.0, MUTED))
-        .child(heading(&title, 36.0))
-        .child(label(stats, 14.0, 500.0, ACCENT))
-        .child(divider());
     if let Some(stats) = &s.github_stats {
-        let summary = format!(
-            "{}  |  {} stars  |  {} forks",
-            stats.name_with_owner, stats.stargazer_count, stats.fork_count
+        summary = summary.child(
+            row()
+                .gap(13.0)
+                .center_y()
+                .child(
+                    label(&stats.name_with_owner, 12.0, 650.0, INK)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(status_item(
+                    &glyphs::STAR,
+                    count_label(stats.stargazer_count, "star", "stars"),
+                    MUTED,
+                ))
+                .child(status_item(
+                    &BRANCH,
+                    count_label(stats.fork_count, "fork", "forks"),
+                    MUTED,
+                )),
         );
-        body = body.child(label(summary, 13.0, 500.0, MUTED));
-        if let Some(description) = &stats.description {
-            if !description.is_empty() {
-                body = body.child(label(description, 14.0, 400.0, INK).wrap_anywhere());
-            }
+        if let Some(description) = stats.description.as_ref().filter(|text| !text.is_empty()) {
+            summary = summary.child(label(description, 14.0, 400.0, INK).wrap_anywhere());
         }
     }
-    if s.github_stats.is_none() && !s.stats_status.is_empty() {
-        body = body.child(label(&s.stats_status, 12.0, 400.0, MUTED));
+    scroll_list(
+        col().w_full().items_center().pt(4.0).pb(16.0).child(
+            col()
+                .w_full()
+                .max_w(784.0)
+                .min_w(0.0)
+                .gap(16.0)
+                .child(summary)
+                .child(readme_panel(s, k)),
+        ),
+    )
+    .key(SCROLL_KEY)
+}
+
+fn count_label(count: u64, singular: &str, plural: &str) -> String {
+    let unit = if count == 1 { singular } else { plural };
+    format!("{count} {unit}")
+}
+
+fn status_item(glyph: &'static Icon, value: String, ink: &str) -> El {
+    row()
+        .gap(5.0)
+        .center_y()
+        .child(icon(glyph, 15.0).color(color(ink)).a11y_hidden())
+        .child(label(value, 12.0, 550.0, ink))
+}
+
+fn readme_panel(s: &Desk, k: &Kit) -> El {
+    let readme = &s.readme;
+    let doc = readme.document.as_ref().ok().and_then(Option::as_ref);
+    let title = doc.and_then(|doc| doc.path.file_name()).map_or_else(
+        || "README".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut file_label = col()
+        .gap(1.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(label(title, 13.0, 650.0, INK).truncate());
+    if let Some(parent) = doc
+        .and_then(|doc| doc.path.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        file_label =
+            file_label.child(label(parent.display().to_string(), 11.0, 500.0, MUTED).truncate());
     }
-    body = body.child(heading("README", 18.0));
-    if let Some(readme) = &s.readme {
-        let mut buffer = String::new();
-        let mut size = 14.0;
-        let mut code = false;
-        let mut links = Vec::new();
-        for event in Parser::new(readme) {
-            match event {
-                Event::Start(Tag::Heading { level, .. }) => {
-                    size = match level {
-                        pulldown_cmark::HeadingLevel::H1 => 27.0,
-                        pulldown_cmark::HeadingLevel::H2 => 22.0,
-                        _ => 18.0,
-                    };
-                }
-                Event::Start(Tag::Link { dest_url, .. }) => {
-                    if dest_url.starts_with("https://") || dest_url.starts_with("http://") {
-                        links.push(dest_url.into_string());
+    let mut header = row()
+        .min_h(48.0)
+        .px(12.0)
+        .py(6.0)
+        .center_y()
+        .gap(6.0)
+        .fill(color("#edf4fb"))
+        .child(
+            icon(&glyphs::FILE_TEXT, 20.0)
+                .color(color(ACCENT))
+                .a11y_hidden(),
+        )
+        .child(file_label);
+    if let Some(doc) = doc {
+        if doc
+            .markdown
+            .as_ref()
+            .is_some_and(|md| md.remote_images().next().is_some())
+        {
+            header = match readme.remote {
+                RemoteImages::Available => header.child(
+                    readme_button("Load remote images", &glyphs::FILE_IMAGE)
+                        .disabled(readme.loading)
+                        .on_press(|s: &mut Desk| s.readme.load_remote())
+                        .build(k)
+                        .px(7.0)
+                        .key("load-readme-images"),
+                ),
+                RemoteImages::Loading => header.child(status_item(
+                    &glyphs::FILE_IMAGE,
+                    "Loading images…".into(),
+                    MUTED,
+                )),
+                RemoteImages::Loaded(failed) => {
+                    let failed = failed
+                        + readme
+                            .images
+                            .iter()
+                            .filter(|(src, image)| {
+                                crate::readme::web_url(src).is_some() && image.error().is_some()
+                            })
+                            .count();
+                    if failed == 0 {
+                        header
+                    } else {
+                        header.child(status_item(
+                            &glyphs::FILE_IMAGE,
+                            format!("{failed} images unavailable"),
+                            MUTED,
+                        ))
                     }
                 }
-                Event::Start(Tag::CodeBlock(_)) => {
-                    code = true;
-                }
-                Event::Start(Tag::Item) => buffer.push_str("• "),
-                Event::Text(t) | Event::Code(t) => buffer.push_str(&t),
-                Event::SoftBreak | Event::HardBreak => buffer.push('\n'),
-                Event::End(
-                    TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::CodeBlock | TagEnd::Item,
-                ) => {
-                    if !buffer.trim().is_empty() {
-                        let content = std::mem::take(&mut buffer);
-                        let mut block =
-                            label(content, size, if size > 14.0 { 650.0 } else { 400.0 }, INK)
-                                .wrap_anywhere()
-                                .selectable(true);
-                        if code {
-                            block = block.padding(10.0).fill(color(RAIL)).radius(6.0);
-                        }
-                        body = body.child(block);
-                    }
-                    size = 14.0;
-                    code = false;
-                }
-                Event::Rule => {
-                    body = body.child(divider());
-                }
-                _ => {}
-            }
+            };
         }
-        if !links.is_empty() {
-            body = body.child(heading("Links", 16.0));
-            for url in links {
-                let target = url.clone();
-                body = body.child(
-                    button(url)
-                        .variant(ButtonVariant::Ghost)
-                        .on_press_tx(move |s: &mut Desk, tx| {
-                            if let Err(error) = tx.open_url(&target) {
-                                s.workspace.notice = error.to_string();
-                            }
-                        })
-                        .build(k),
-                );
-            }
-        }
-    } else if !s.busy {
-        body = body.child(label("No README.md in this project.", 14.0, 400.0, MUTED));
+        let file = doc.path.clone();
+        header = header.child(
+            readme_button("View source", &glyphs::FILE_CODE)
+                .disabled(s.busy)
+                .on_press(move |s: &mut Desk| s.open_readme_file(file.clone()))
+                .build(k)
+                .px(8.0)
+                .border(1.0, color(RULE))
+                .key("readme-source"),
+        );
     }
-    scroll_list(body)
+    let body = match &readme.document {
+        Ok(Some(doc)) if !doc.source.trim().is_empty() => {
+            memo("overview-readme-content", readme.version, || {
+                render_readme(s, doc, k)
+            })
+        }
+        Ok(Some(_)) => label("This README is empty.", 14.0, 400.0, MUTED),
+        Ok(None) if readme.loading => label("Loading README…", 14.0, 400.0, MUTED),
+        Ok(None) => label("No README found in this project.", 14.0, 400.0, MUTED),
+        Err(error) => label(
+            format!("Could not read README: {error}"),
+            14.0,
+            400.0,
+            super::REMOVED,
+        ),
+    };
+    col()
+        .w_full()
+        .min_w(0.0)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(color("#ffffff"))
+        .border(1.0, color(RULE))
+        .child(header)
+        .child(divider())
+        .child(col().w_full().min_w(0.0).px(24.0).py(20.0).child(body))
+}
+
+fn readme_button(title: &str, glyph: &'static Icon) -> Button {
+    Button::new(title)
+        .icon(glyph)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+}
+
+fn render_readme(s: &Desk, doc: &std::sync::Arc<Document>, k: &Kit) -> El {
+    let Some(md) = &doc.markdown else {
+        return text(&doc.source)
+            .font(TextStyle::new(13.0, 400.0).family(Family::SystemMono))
+            .color(color(INK))
+            .wrap_anywhere()
+            .selectable(true);
+    };
+    let images = s.readme.images.clone();
+    let image_doc = doc.clone();
+    let link_doc = doc.clone();
+    let kit = k.clone();
+    Markdown::new(md.text.as_str())
+        .block_keys(md.block_keys.iter().cloned())
+        .selectable(true)
+        .scroll_wide(true)
+        .on_link_tx(Desk::open_readme_link)
+        .images(move |src| {
+            let md = image_doc.markdown.as_ref()?;
+            let source = md.linked_images.get(src).map_or(src, |link| &link.source);
+            images.get(source).cloned()
+        })
+        .image_frame(move |image, frame| {
+            let Some(link) = link_doc
+                .markdown
+                .as_ref()
+                .and_then(|md| md.linked_images.get(frame.src))
+            else {
+                return image.cursor(Cursor::Default);
+            };
+            let target = link.target.clone();
+            image
+                .role("link")
+                .label(if frame.alt.is_empty() {
+                    &target
+                } else {
+                    frame.alt
+                })
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2.0, 0.0, color(ACCENT))
+                .on_press_tx(move |s: &mut Desk, tx| s.open_readme_link(&target, tx))
+        })
+        .code_frame(move |code, frame| {
+            let source = frame.source.to_owned();
+            col()
+                .w_full()
+                .min_w(0.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
+                .border(1.0, color(RULE))
+                .fill(color(PAGE))
+                .child(
+                    row()
+                        .h(34.0)
+                        .px(9.0)
+                        .center_y()
+                        .gap(6.0)
+                        .fill(color(RAIL))
+                        .child(
+                            icon(&glyphs::FILE_CODE, 15.0)
+                                .color(color(MUTED))
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            label(frame.language.unwrap_or("Code"), 12.0, 600.0, MUTED)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            readme_button("Copy code", kit.glyph.copy)
+                                .on_press_tx(move |s: &mut Desk, tx| {
+                                    tx.copy(&source);
+                                    s.workspace.notice = "Code copied.".into();
+                                })
+                                .build(&kit)
+                                .key("copy-code"),
+                        ),
+                )
+                .child(code)
+        })
+        .render(
+            &MarkdownStyle::from_kit(k)
+                .text(color(INK))
+                .muted(color(MUTED))
+                .link(color(ACCENT))
+                .link_underline(color(ACCENT))
+                .rule(color(RULE))
+                .quote_rule(color(RULE))
+                .inline_code_bg(color(RAIL))
+                .code_block(color(PAGE), Color::TRANSPARENT)
+                .code_block_font(TextStyle::new(13.0, 400.0).family(Family::SystemMono))
+                .body_font(TextStyle::new(15.0, 400.0).lh(22.0))
+                .code_margin(8.0, 16.0)
+                .heading_font(1, TextStyle::new(29.0, 700.0))
+                .heading_font(2, TextStyle::new(23.0, 650.0)),
+        )
 }
 
 pub fn files(s: &Desk, k: &Kit) -> El {

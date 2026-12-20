@@ -272,9 +272,13 @@ fn sidebar(s: &Desk, k: &Kit) -> El {
         )
         .child(el().h(4.0));
     let mut primary = row().gap(2.0);
-    for (title, tab) in [("Overview", Tab::Home), ("Files", Tab::Files)] {
+    for (title, tab, glyph) in [
+        ("Overview", Tab::Home, &rune_kit::glyphs::FILE_TEXT),
+        ("Files", Tab::Files, &rune_kit::glyphs::FOLDER),
+    ] {
         primary = primary.child(
             button(title)
+                .icon(glyph)
                 .variant(if current == tab {
                     ButtonVariant::Contrast
                 } else {

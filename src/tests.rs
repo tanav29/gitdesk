@@ -151,6 +151,128 @@ fn enter_path(rt: &mut Runtime<Desk>, path: &Path) {
 }
 
 #[test]
+fn readme_overview_renders_and_reuses_the_document_until_it_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    init(repo);
+    let readme = repo.join("README.md");
+    let source = "# Project\n\n[Jump](#details)\n\n| Item | Meaning |\n| --- | --- |\n| A | **First** |\n\n## Details\n\n- [x] Checked\n\n```rust\nfn main() {}\n```\n\n[![Project logo](logo.png)](example.txt)\n";
+    fs::write(&readme, source).unwrap();
+    fs::write(repo.join("logo.png"), include_bytes!("../assets/icon.png")).unwrap();
+    fs::write(repo.join("example.txt"), "Example file").unwrap();
+    let mut rt = Runtime::new(
+        Desk::new(Some(repo.to_owned())),
+        view::view,
+        MIN_WINDOW_SIZE,
+        Env {
+            system_dark: false,
+            scale: 1.0,
+        },
+    );
+    rt.poll = Some(|s, _, _| s.poll());
+
+    let finish_readme = |rt: &mut Runtime<Desk>| {
+        settle(rt);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rt.state.readme.loading
+            || rt
+                .state
+                .readme
+                .images
+                .values()
+                .any(|image| !image.is_ready())
+        {
+            assert!(Instant::now() < deadline, "README load timed out");
+            thread::sleep(Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        rt.frame(1.0 / 60.0);
+    };
+    finish_readme(&mut rt);
+    let original = rt
+        .state
+        .readme
+        .document
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    let key = &original.markdown.as_ref().unwrap().anchors["details"];
+    assert!(rt.find(key).is_some(), "heading must have a scroll target");
+    assert!(rt.find("readme-source").is_some());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.role == "link"
+                && element.label.as_deref() == Some("Project logo"))
+    );
+
+    let jump = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.role == "link" && element.label.as_deref() == Some("Jump"))
+        .unwrap();
+    let [x, y, width, height] = jump.rect;
+    let y_before = rt.find(key).unwrap().1;
+    rt.pointer_down(x + width / 2.0, y + height / 2.0);
+    rt.pointer_up(x + width / 2.0, y + height / 2.0);
+    settle(&mut rt);
+    assert!(
+        rt.find(key).unwrap().1 < y_before,
+        "link click must scroll to its heading"
+    );
+
+    rune_kit::markdown::reset_block_builds();
+    rt.state.select_tab(Tab::Home);
+    finish_readme(&mut rt);
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        rt.state.readme.document.as_ref().unwrap().as_ref().unwrap()
+    ));
+    assert_eq!(rune_kit::markdown::block_builds(), 0);
+
+    let edited = "# Edited\n\n[Example file](example.txt)\n";
+    fs::write(&readme, edited).unwrap();
+    rt.state.refresh();
+    finish_readme(&mut rt);
+    assert_eq!(
+        rt.state
+            .readme
+            .document
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .source,
+        edited
+    );
+    let file_link = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.role == "link" && element.label.as_deref() == Some("Example file"))
+        .unwrap();
+    let [x, y, width, height] = file_link.rect;
+    rt.pointer_down(x + width / 2.0, y + height / 2.0);
+    rt.pointer_up(x + width / 2.0, y + height / 2.0);
+    settle(&mut rt);
+    assert!(rt.state.tab == Tab::Files);
+    assert_eq!(
+        rt.state.selected_file.as_deref(),
+        Some(Path::new("example.txt"))
+    );
+
+    rt.update(|s, _| s.select_tab(Tab::Home));
+    finish_readme(&mut rt);
+    click(&mut rt, "readme-source");
+    assert!(rt.state.tab == Tab::Files);
+    assert_eq!(
+        rt.state.selected_file.as_deref(),
+        Some(Path::new("README.md"))
+    );
+}
+
+#[test]
 fn stashes_restore_working_tree_and_index_and_only_pop_removes_the_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();

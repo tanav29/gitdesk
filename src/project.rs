@@ -82,7 +82,7 @@ pub fn entries(root: &Path, dir: &Path) -> Result<Vec<Entry>, String> {
     });
     Ok(out)
 }
-fn safe_path(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+pub(crate) fn safe_path(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     if relative
         .components()
         .any(|c| !matches!(c, std::path::Component::Normal(_)))
@@ -117,14 +117,34 @@ pub fn read_text(root: &Path, relative: &Path) -> Result<String, String> {
     }
     String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text".into())
 }
-pub fn readme(root: &Path) -> Option<String> {
-    let entries = entries(root, Path::new("")).ok()?;
-    let file = entries
-        .iter()
-        .find(|e| !e.directory && e.name.eq_ignore_ascii_case("readme.md"))?;
-    Some(read_text(root, &file.path).unwrap_or_else(|e| format!("Could not read README: {e}")))
-}
 pub type Highlighted = Vec<Vec<(String, String)>>;
+
+pub struct LinkPreview {
+    pub folder: PathBuf,
+    pub entries: Vec<Entry>,
+    pub file: Option<(PathBuf, Highlighted)>,
+}
+
+pub fn link_preview(root: &Path, path: PathBuf) -> Result<LinkPreview, String> {
+    let target = safe_path(root, &path)?;
+    let (folder, file) = if target.is_dir() {
+        (path, None)
+    } else if target.is_file() {
+        let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let content = read_text(root, &path)?;
+        let lines = highlight(&path, &content);
+        (folder, Some((path, lines)))
+    } else {
+        return Err("The linked path is not a file or folder".into());
+    };
+    let entries = entries(root, &folder)?;
+    Ok(LinkPreview {
+        folder,
+        entries,
+        file,
+    })
+}
+
 pub fn highlight(path: &Path, content: &str) -> Highlighted {
     static SYNTAXES: std::sync::OnceLock<SyntaxSet> = std::sync::OnceLock::new();
     static THEMES: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
