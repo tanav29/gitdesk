@@ -12,16 +12,26 @@ pub enum Section {
     PullRequests,
     Issues,
     Runs,
+    AssignedPullRequests,
+    AssignedIssues,
 }
 
 impl Section {
-    pub const ALL: [Self; 3] = [Self::PullRequests, Self::Issues, Self::Runs];
+    pub const ALL: [Self; 5] = [
+        Self::PullRequests,
+        Self::Issues,
+        Self::Runs,
+        Self::AssignedPullRequests,
+        Self::AssignedIssues,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::PullRequests => "Pull requests",
             Self::Issues => "Issues",
             Self::Runs => "Actions",
+            Self::AssignedPullRequests => "My pull requests",
+            Self::AssignedIssues => "My issues",
         }
     }
 
@@ -30,13 +40,15 @@ impl Section {
             Self::PullRequests => "No open pull requests.",
             Self::Issues => "No open issues.",
             Self::Runs => "No recent workflow runs.",
+            Self::AssignedPullRequests => "No pull requests assigned to you.",
+            Self::AssignedIssues => "No issues assigned to you.",
         }
     }
 
     fn query(self) -> (&'static str, &'static str) {
         match self {
-            Self::PullRequests => ("pr", "number,title,url,isDraft"),
-            Self::Issues => ("issue", "number,title,url"),
+            Self::PullRequests | Self::AssignedPullRequests => ("pr", "number,title,url,isDraft"),
+            Self::Issues | Self::AssignedIssues => ("issue", "number,title,url"),
             Self::Runs => (
                 "run",
                 "displayTitle,url,workflowName,headBranch,status,conclusion",
@@ -58,6 +70,13 @@ pub struct Entry {
     pub head_branch: Option<String>,
     pub status: Option<String>,
     pub conclusion: Option<String>,
+    pub repository: Option<Repository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    pub name_with_owner: String,
 }
 
 impl Entry {
@@ -134,6 +153,31 @@ fn read(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 pub fn list(repo: &Path, section: Section) -> Result<Vec<Entry>> {
+    if matches!(
+        section,
+        Section::AssignedPullRequests | Section::AssignedIssues
+    ) {
+        let kind = if section == Section::AssignedPullRequests {
+            "prs"
+        } else {
+            "issues"
+        };
+        return parse(&read(
+            repo,
+            &[
+                "search",
+                kind,
+                "--assignee",
+                "@me",
+                "--state",
+                "open",
+                "--limit",
+                "50",
+                "--json",
+                "number,title,url,repository",
+            ],
+        )?);
+    }
     let (group, fields) = section.query();
     parse(&read(
         repo,
@@ -176,4 +220,39 @@ pub fn comment(repo: &Path, section: Section, url: &str, body: &str) -> Result<(
 pub fn parse(output: &[u8]) -> Result<Vec<Entry>> {
     serde_json::from_slice(output)
         .map_err(|error| format!("Could not read GitHub results. {error}"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub name_with_owner: String,
+    pub stargazer_count: u64,
+    pub fork_count: u64,
+    pub description: Option<String>,
+}
+pub fn stats(repo: &Path) -> Result<Stats> {
+    let bytes = read(
+        repo,
+        &[
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner,stargazerCount,forkCount,description",
+        ],
+    )?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("Could not read GitHub repository: {e}"))
+}
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+    #[test]
+    fn assigned_results_keep_the_repository_and_url() {
+        let entries = parse(br#"[{"number":42,"title":"Fix it","url":"https://github.com/acme/repo/issues/42","repository":{"nameWithOwner":"acme/repo"}}]"#).unwrap();
+        assert_eq!(
+            entries[0].repository.as_ref().unwrap().name_with_owner,
+            "acme/repo"
+        );
+        assert_eq!(entries[0].number, Some(42));
+        assert_eq!(entries[0].url, "https://github.com/acme/repo/issues/42");
+    }
 }

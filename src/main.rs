@@ -1,5 +1,6 @@
 mod git;
 mod github;
+mod project;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -28,6 +29,8 @@ enum DiffMode {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
+    Home,
+    Files,
     Changes,
     Diff(DiffMode),
     History,
@@ -121,6 +124,9 @@ struct GitHubThread {
 
 enum Update {
     Opened(git::Result<(PathBuf, Snapshot)>),
+    Project(git::Result<(Option<String>, Vec<project::Entry>)>),
+    Folder(git::Result<Vec<project::Entry>>),
+    File(git::Result<(PathBuf, project::Highlighted)>),
     Settings(git::Result<Entries>, git::Result<()>),
     GitHub(git::Result<Vec<github::Entry>>),
     GitHubConversation(git::Result<github::Conversation>),
@@ -217,6 +223,16 @@ fn launch_external(path: &Path, target: ExternalTarget) -> std::io::Result<()> {
 
 struct Desk {
     workspace: Workspace,
+    recent: Vec<PathBuf>,
+    github_stats: Option<github::Stats>,
+    stats_status: String,
+    stats_task: Latest<(PathBuf, git::Result<github::Stats>)>,
+    readme: Option<String>,
+    folder: PathBuf,
+    file_search: TextEdit,
+    files: Vec<project::Entry>,
+    selected_file: Option<PathBuf>,
+    file_lines: project::Highlighted,
     tab: Tab,
     draft: TextEdit,
     drafts: HashMap<PathBuf, String>,
@@ -253,6 +269,16 @@ impl Desk {
     fn new(initial: Option<PathBuf>) -> Self {
         let mut desk = Self {
             workspace: Workspace::default(),
+            recent: project::load_recent(),
+            github_stats: None,
+            stats_status: String::new(),
+            stats_task: Latest::default(),
+            readme: None,
+            folder: PathBuf::new(),
+            file_search: TextEdit::new(""),
+            files: Vec::new(),
+            selected_file: None,
+            file_lines: Vec::new(),
             opening: true,
             path: TextEdit::new(""),
             branch_name: TextEdit::new(""),
@@ -319,6 +345,70 @@ impl Desk {
         }
     }
 
+    fn save_projects(&mut self) {
+        if let Err(error) = project::save_recent(&self.recent) {
+            self.workspace.notice = error;
+        }
+    }
+
+    fn move_project(&mut self, index: usize, up: bool) {
+        let target = if up {
+            index.checked_sub(1)
+        } else {
+            (index + 1 < self.recent.len()).then_some(index + 1)
+        };
+        if let Some(target) = target {
+            self.recent.swap(index, target);
+            self.save_projects();
+        }
+    }
+
+    fn load_project(&mut self) {
+        let Some(root) = self.workspace.selected.clone() else {
+            return;
+        };
+        self.start("Loading project?", move || {
+            let readme = project::readme(&root);
+            Update::Project(project::entries(&root, Path::new("")).map(|entries| (readme, entries)))
+        });
+    }
+
+    fn open_folder(&mut self, folder: PathBuf) {
+        let Some(root) = self.workspace.selected.clone() else {
+            return;
+        };
+        self.folder = folder.clone();
+        self.file_search = TextEdit::new("");
+        self.start("Reading folder?", move || {
+            Update::Folder(project::entries(&root, &folder))
+        });
+    }
+
+    fn search_files(&mut self) {
+        let Some(root) = self.workspace.selected.clone() else {
+            return;
+        };
+        let query = self.file_search.text.trim().to_owned();
+        self.folder = PathBuf::new();
+        self.start("Searching project?", move || {
+            Update::Folder(project::search(&root, &query))
+        });
+    }
+
+    fn open_file(&mut self, file: PathBuf) {
+        let Some(root) = self.workspace.selected.clone() else {
+            return;
+        };
+        self.selected_file = Some(file.clone());
+        self.file_lines.clear();
+        self.start("Reading file?", move || {
+            Update::File(project::read_text(&root, &file).map(|content| {
+                let lines = project::highlight(&file, &content);
+                (file, lines)
+            }))
+        });
+    }
+
     fn load_github(&mut self, section: github::Section) {
         if self.busy {
             return;
@@ -334,19 +424,15 @@ impl Desk {
         });
     }
 
-    fn open_github_thread(&mut self, number: u64) {
+    fn open_github_thread(&mut self, url: String) {
         if self.busy || self.github_section == github::Section::Runs {
             return;
         }
-        let Some(entry) = self
-            .github_entries
-            .iter()
-            .find(|entry| entry.number == Some(number))
-        else {
+        let Some(entry) = self.github_entries.iter().find(|entry| entry.url == url) else {
             return;
         };
         self.github_thread = Some(GitHubThread {
-            number,
+            number: entry.number.unwrap_or_default(),
             title: entry.title.clone(),
             url: entry.url.clone(),
             conversation: None,
@@ -614,7 +700,11 @@ impl Desk {
         self.worktrees.picker = false;
         self.tab = tab;
         self.comparison.picker = None;
-        if tab == Tab::GitHub {
+        if tab == Tab::Home {
+            self.load_project();
+        } else if tab == Tab::Files {
+            self.open_folder(self.folder.clone());
+        } else if tab == Tab::GitHub {
             if self.github_thread.is_some() {
                 self.refresh_github_thread();
             } else {
@@ -690,14 +780,56 @@ impl Desk {
     }
 
     fn poll(&mut self) -> bool {
+        let stats_changed = if let Some((path, result)) = self.stats_task.take() {
+            if self.workspace.selected.as_ref() == Some(&path) {
+                match result {
+                    Ok(stats) => {
+                        self.github_stats = Some(stats);
+                        self.stats_status.clear();
+                    }
+                    Err(_) => {
+                        self.github_stats = None;
+                        self.stats_status = "GitHub statistics unavailable".into();
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let Some(update) = self.task.take() else {
-            return false;
+            return stats_changed;
         };
         self.busy = false;
         match update {
             Update::Opened(result) => match result {
                 Ok((path, snapshot)) => {
                     self.swap_draft(Some(&path));
+                    if !self.recent.contains(&path) {
+                        self.recent.push(path.clone());
+                        self.save_projects();
+                    }
+                    self.github_stats = None;
+                    self.stats_status = if snapshot.remotes.is_empty() {
+                        "Local repository".into()
+                    } else {
+                        "Loading GitHub statistics...".into()
+                    };
+                    if !snapshot.remotes.is_empty() {
+                        let repo = path.clone();
+                        self.stats_task.request((), move |()| {
+                            let stats = github::stats(&repo);
+                            (repo, stats)
+                        });
+                    }
+                    self.readme = None;
+                    self.folder = PathBuf::new();
+                    self.file_search = TextEdit::new("");
+                    self.files.clear();
+                    self.selected_file = None;
+                    self.file_lines.clear();
                     self.workspace = Workspace {
                         selected: Some(path),
                         snapshot: Some(snapshot),
@@ -721,12 +853,36 @@ impl Desk {
                     self.integration = None;
                     self.recovery = None;
                     self.selected_commit = None;
-                    self.tab = Tab::Changes;
+                    self.tab = Tab::Home;
+                    self.load_project();
                 }
                 Err(e) => {
                     self.opening = true;
                     self.workspace.notice = e;
                 }
+            },
+            Update::Project(result) => match result {
+                Ok((readme, entries)) => {
+                    self.readme = readme;
+                    self.files = entries;
+                    self.workspace.notice.clear();
+                }
+                Err(error) => self.workspace.notice = error,
+            },
+            Update::Folder(result) => match result {
+                Ok(entries) => {
+                    self.files = entries;
+                    self.workspace.notice.clear();
+                }
+                Err(error) => self.workspace.notice = error,
+            },
+            Update::File(result) => match result {
+                Ok((path, lines)) => {
+                    self.selected_file = Some(path);
+                    self.file_lines = lines;
+                    self.workspace.notice.clear();
+                }
+                Err(error) => self.workspace.notice = error,
             },
             Update::Settings(entries, result) => {
                 self.workspace.notice = result.err().unwrap_or_default();

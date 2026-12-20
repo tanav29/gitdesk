@@ -260,6 +260,7 @@ fn commit_menu_supports_sign_off_empty_commits_and_amending() {
     );
     rt.poll = Some(|s, _, _| s.poll());
     settle(&mut rt);
+    click(&mut rt, "tab-Changes");
 
     assert!(rt.accessibility_action(
         "commit-options-button",
@@ -370,6 +371,7 @@ fn stages_and_unstages_only_selected_files_before_the_first_commit() {
     );
     rt.poll = Some(|s, _, _| s.poll());
     settle(&mut rt);
+    click(&mut rt, "tab-Changes");
     click(&mut rt, "select-Stage-- first.txt");
     click(&mut rt, "select-Stage-second [2].txt");
     click(&mut rt, "Stage-selected");
@@ -414,12 +416,14 @@ fn staging_commit_and_drafts_follow_the_selected_repository() {
     assert!(rt.state.workspace.selected.is_none());
     rt.update(|s, _| s.path = TextEdit::new(""));
     enter_path(&mut rt, &a);
+    click(&mut rt, "tab-Changes");
     click(&mut rt, "commit-message");
     rt.paste("First draft");
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "First draft");
     click(&mut rt, "change-repository");
     enter_path(&mut rt, &b);
+    click(&mut rt, "tab-Changes");
     assert_eq!(rt.state.workspace.selected.as_ref(), Some(&b));
     assert!(rt.state.draft.text.is_empty());
     click(&mut rt, "Stage--note [1].txt");

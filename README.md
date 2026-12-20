@@ -33,6 +33,14 @@ Use Ctrl on Windows and Linux, or Command on macOS.
 | Ctrl/Command + 8 or 9 | Tags or Worktrees |
 | F5 | Refresh the current view |
 
+## Projects and overview
+
+Every successfully opened repository or worktree is added to the Projects sidebar. Use the arrows to reorder projects and **x** to remove one from the sidebar; removing it does not delete files. The list is saved between sessions and is also available in the opening screen. Reopening a project leaves its position unchanged.
+
+**Overview** shows the current branch and local working-tree statistics, followed by the rendered README. When GitHub CLI can access a GitHub remote, repository stars, forks and description appear as they load. Local information stays available without GitHub.
+
+**Files** browses folders and previews UTF-8 files with syntax highlighting, without editing them. Enter a filename or path fragment and press Enter to search the project; clearing the search and pressing Enter restores the root folder. Search is limited to 500 matches and 10,000 folders. Previews are limited to 512 KB and 2,000 lines; binary files and symbolic links are not opened.
+
 ## Working with a repository
 
 Use **Changes** to stage or unstage individual files. To work on multiple files, use the checkboxes beside their names or the checkbox in a section header, then choose **Stage selected** or **Unstage selected**. Enter a commit message and choose **Commit staged** to commit the index. The app keeps a separate message draft for each repository until you close the app.
@@ -71,6 +79,6 @@ In **Diff → Compare branches**, choose a base and a comparison branch to view 
 
 **Settings** reads and edits Git configuration at local, global, worktree, and system scope, subject to Git’s permissions and repository configuration.
 
-**GitHub** shows open pull requests, open issues, and recent Actions runs for the repository. Choose **View details** on a pull request or issue to read its description and comments or post a comment. On a pull request, **Files changed** shows the diff with line numbers. **Open on GitHub** opens the original item in your browser. Install GitHub CLI on PATH and sign in with `gh auth login` to use these views.
+**GitHub** shows open pull requests, open issues, and recent Actions runs for the repository. **My pull requests** and **My issues** search open items assigned to the signed-in GitHub user across repositories. Choose **View details** on a pull request or issue to read its description and comments or post a comment. On a pull request, **Files changed** shows the diff with line numbers. **Open on GitHub** opens the original item in your browser. Install GitHub CLI on PATH and sign in with `gh auth login` to use these views.
 
 Use **Open in** next to Refresh to open the repository in your file manager, a system terminal, or Visual Studio Code.

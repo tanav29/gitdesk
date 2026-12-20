@@ -37,7 +37,10 @@ pub(super) fn view(s: &Desk, thread: &GitHubThread, k: &Kit) -> El {
             .max_lines(2)
             .wrap_anywhere(),
         );
-    if s.github_section == Section::PullRequests {
+    if matches!(
+        s.github_section,
+        Section::PullRequests | Section::AssignedPullRequests
+    ) {
         let mut tabs = row().gap(8.0);
         for (show_diff, title) in [(false, "Conversation"), (true, "Files changed")] {
             tabs = tabs.child(

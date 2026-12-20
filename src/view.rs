@@ -11,6 +11,7 @@ mod github_thread;
 mod history;
 mod history_actions;
 mod integration;
+mod project;
 pub(crate) use history_actions::HistoryForm;
 mod stashes;
 mod tags;
@@ -220,6 +221,28 @@ fn opener(s: &Desk, k: &Kit) -> El {
                         .child(browse),
                 ),
         );
+    if !s.recent.is_empty() {
+        let mut recent = col().gap(2.0).child(label("Projects", 13.0, 600.0, MUTED));
+        for path in &s.recent {
+            let path = path.clone();
+            let title = path.display().to_string();
+            recent = recent.child(
+                button(title)
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(s.busy)
+                    .on_press(move |s: &mut Desk| s.open(path.clone()))
+                    .build(k),
+            );
+        }
+        panel = panel.child(
+            col()
+                .max_h(160.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(recent),
+        );
+    }
     if !s.workspace.notice.is_empty() {
         panel = panel.child(label(&s.workspace.notice, 13.0, 500.0, REMOVED).wrap_anywhere());
     }
@@ -239,14 +262,7 @@ fn sidebar(s: &Desk, k: &Kit) -> El {
         s.tab
     };
     let mut rail = col()
-        .w(156.0)
-        .h_full()
-        .padding(10.0)
-        .gap(3.0)
-        .radius(18.0)
-        .border(1.0, color("#ffffff").alpha(0.8))
-        .backdrop_blur(14.0)
-        .fill(color("#f5faff").alpha(0.72))
+        .gap(1.0)
         .child(
             row()
                 .h(40.0)
@@ -255,6 +271,22 @@ fn sidebar(s: &Desk, k: &Kit) -> El {
                 .child(label("GitDesk", 17.0, 700.0, INK)),
         )
         .child(el().h(4.0));
+    let mut primary = row().gap(2.0);
+    for (title, tab) in [("Overview", Tab::Home), ("Files", Tab::Files)] {
+        primary = primary.child(
+            button(title)
+                .variant(if current == tab {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .disabled(s.busy)
+                .on_press(move |s: &mut Desk| s.select_tab(tab))
+                .build(k)
+                .grow(1.0),
+        );
+    }
+    rail = rail.child(primary);
     for (index, (title, tab)) in s.tabs().into_iter().enumerate() {
         if bare && matches!(tab, Tab::Changes | Tab::Stashes) {
             continue;
@@ -265,7 +297,7 @@ fn sidebar(s: &Desk, k: &Kit) -> El {
         let active = tab == current || matches!((tab, current), (Tab::Diff(_), Tab::Diff(_)));
         let mut item = row()
             .key(format!("tab-{title}"))
-            .h(34.0)
+            .h(27.0)
             .px(8.0)
             .gap(8.0)
             .center_y()
@@ -303,9 +335,67 @@ fn sidebar(s: &Desk, k: &Kit) -> El {
         }
         rail = rail.child(item);
     }
-    rail.child(el().grow(1.0))
+    let mut projects = col().gap(2.0).child(label("Projects", 12.0, 600.0, MUTED));
+    for (index, path) in s.recent.iter().enumerate() {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let selected = s.workspace.selected.as_ref() == Some(path);
+        let project_path = path.clone();
+        let mut line = row().gap(1.0).center_y().child(
+            button(name)
+                .variant(if selected {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .disabled(s.busy)
+                .on_press(move |s: &mut Desk| s.open(project_path.clone()))
+                .build(k)
+                .grow(1.0)
+                .min_w(0.0)
+                .help(path.display().to_string()),
+        );
+        line = line.child(
+            button("^")
+                .variant(ButtonVariant::Ghost)
+                .disabled(s.busy || index == 0)
+                .on_press(move |s: &mut Desk| s.move_project(index, true))
+                .build(k),
+        );
+        line = line.child(
+            button("v")
+                .variant(ButtonVariant::Ghost)
+                .disabled(s.busy || index + 1 == s.recent.len())
+                .on_press(move |s: &mut Desk| s.move_project(index, false))
+                .build(k),
+        );
+        line = line.child(
+            button("x")
+                .variant(ButtonVariant::Ghost)
+                .disabled(s.busy)
+                .on_press(move |s: &mut Desk| {
+                    s.recent.remove(index);
+                    s.save_projects();
+                })
+                .build(k)
+                .help("Remove from projects"),
+        );
+        projects = projects.child(line);
+    }
+    rail = rail.child(divider()).child(projects);
+    col()
+        .w(240.0)
+        .h_full()
+        .padding(8.0)
+        .gap(3.0)
+        .radius(18.0)
+        .border(1.0, color("#ffffff").alpha(0.8))
+        .backdrop_blur(14.0)
+        .fill(color("#f5faff").alpha(0.72))
+        .child(scroll_list(rail))
         .child(divider())
-        .child(el().h(3.0))
         .child(
             button("Open repository")
                 .disabled(s.busy)
@@ -321,21 +411,29 @@ fn github(s: &Desk, k: &Kit) -> El {
     if let Some(thread) = &s.github_thread {
         return github_thread::view(s, thread, k);
     }
-    let mut sections = row().gap(8.0);
+    let mut repo_sections = row().gap(6.0);
+    let mut my_sections = row().gap(6.0);
     for section in crate::github::Section::ALL {
-        sections = sections.child(
-            button(section.label())
-                .variant(if section == s.github_section {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .disabled(s.busy)
-                .on_press(move |s: &mut Desk| s.load_github(section))
-                .build(k)
-                .key(format!("github-{}", section.label())),
-        );
+        let item = button(section.label())
+            .variant(if section == s.github_section {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .disabled(s.busy)
+            .on_press(move |s: &mut Desk| s.load_github(section))
+            .build(k)
+            .key(format!("github-{}", section.label()));
+        if matches!(
+            section,
+            crate::github::Section::AssignedPullRequests | crate::github::Section::AssignedIssues
+        ) {
+            my_sections = my_sections.child(item);
+        } else {
+            repo_sections = repo_sections.child(item);
+        }
     }
+    let sections = col().gap(4.0).child(repo_sections).child(my_sections);
 
     let mut list = col().gap(8.0);
     if s.github_entries.is_empty() && !s.busy && s.workspace.notice.is_empty() {
@@ -353,6 +451,10 @@ fn github(s: &Desk, k: &Kit) -> El {
             .child(label(title, 14.0, 500.0, INK).wrap_anywhere());
         let status = entry.status();
         let metadata = [
+            entry
+                .repository
+                .as_ref()
+                .map(|r| r.name_with_owner.as_str()),
             entry.workflow_name.as_deref(),
             entry.head_branch.as_deref(),
             status.as_deref(),
@@ -366,12 +468,23 @@ fn github(s: &Desk, k: &Kit) -> El {
         }
         let mut actions = row().gap(6.0);
         if let Some(number) = entry.number {
+            let url = entry.url.clone();
             actions = actions.child(
                 button("View details")
                     .disabled(s.busy)
-                    .on_press(move |s: &mut Desk| s.open_github_thread(number))
+                    .on_press(move |s: &mut Desk| s.open_github_thread(url.clone()))
                     .build(k)
-                    .key(format!("github-details-{number}")),
+                    .key(
+                        if matches!(
+                            s.github_section,
+                            crate::github::Section::AssignedIssues
+                                | crate::github::Section::AssignedPullRequests
+                        ) {
+                            format!("github-details-{}", entry.url)
+                        } else {
+                            format!("github-details-{number}")
+                        },
+                    ),
             );
         }
         list = list
@@ -916,6 +1029,8 @@ fn detail(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
     }
     let mut body = col().gap(4.0);
     match s.tab {
+        Tab::Home => project::home(s, data, k),
+        Tab::Files => project::files(s, k),
         Tab::Worktrees => worktrees::view(s, data, k, layers),
         Tab::Tags => tags::view(s, data, k, layers),
         Tab::Settings => settings(s, k),
