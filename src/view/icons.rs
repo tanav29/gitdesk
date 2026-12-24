@@ -33,10 +33,6 @@ line_icon!(
 );
 line_icon!(STASH, r#"<path d="M3 6v7h10V6M2 3h12v3H2zM6.5 8.5h3"/>"#);
 line_icon!(
-    SETTINGS,
-    r#"<path d="M2.5 4h7m3 0h1m-11 4h2m3 0h6m-11 4h6m3 0h2"/><circle cx="11" cy="4" r="1.5"/><circle cx="6" cy="8" r="1.5"/><circle cx="10" cy="12" r="1.5"/>"#
-);
-line_icon!(
     REMOTE,
     r#"<circle cx="8" cy="8" r="5.75"/><ellipse cx="8" cy="8" rx="2.5" ry="5.75"/><path d="M2.25 8h11.5"/>"#
 );
@@ -65,7 +61,6 @@ line_icon!(
 );
 line_icon!(BACK, r#"<path d="M13 8H3m4-4L3 8l4 4"/>"#);
 line_icon!(PLUS, r#"<path d="M8 4v8M4 8h8"/>"#);
-line_icon!(MINUS, r#"<path d="M4 8h8"/>"#);
 line_icon!(
     MORE,
     r#"<path d="M4 8h.1m3.85 0h.1m3.85 0h.1" stroke-width="2"/>"#

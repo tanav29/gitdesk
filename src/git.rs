@@ -414,6 +414,46 @@ impl Action {
             Self::Push => "Push",
         }
     }
+    pub fn confirmation(&self) -> Option<String> {
+        let message = match self {
+            Self::Commit(_, options) if options.amend => {
+                "Replace the last commit with a new commit ID and include the current staged changes.".into()
+            }
+            Self::RestoreStash { stash, pop: true, .. } => {
+                format!("Apply {} and remove it from the stash list if the restore succeeds.", stash.reference)
+            }
+            Self::DeleteBranch(branch) => {
+                format!("Delete local branch {branch}. Git checks for unmerged commits.")
+            }
+            Self::Integrate(plan) if plan.mode.is_rebase() => {
+                format!("Replay this checkout onto {}. Replayed commits receive new IDs.", plan.source)
+            }
+            Self::Integrate(plan) => {
+                format!("Merge {} into this checkout. Conflicts may need to be resolved.", plan.source)
+            }
+            Self::Recover(op, Recovery::Continue) => format!("Resume the in-progress {} using the staged resolution.", op.command()),
+            Self::Recover(op, Recovery::Skip) => format!("Skip the current commit in this {} and discard its in-progress changes.", op.command()),
+            Self::Recover(op, Recovery::Abort) => format!("Abort this {} and discard its in-progress resolution.", op.command()),
+            Self::DeleteTag(tag) => format!("Delete the local tag {} at {}.", tag.name, tag.short_target),
+            Self::PushTag(tag, remote) => format!("Publish {} at {} to {remote}.", tag.name, tag.short_target),
+            Self::History { target, action, .. } => {
+                let detail = match action {
+                    HistoryAction::Reset(ResetMode::Soft) => "Move HEAD and keep the index and working files.",
+                    HistoryAction::Reset(ResetMode::Mixed) => "Move HEAD and reset the index. Staged changes become unstaged.",
+                    HistoryAction::Reset(ResetMode::Hard) => "Move HEAD and replace the index and tracked files. Uncommitted changes and obstructing untracked files can be lost.",
+                    HistoryAction::Revert { .. } => "Create a new commit reversing this change.",
+                    HistoryAction::Squash(_) => "Replace the commits from this target through HEAD with one commit.",
+                };
+                format!("Target {}. {detail}", target.chars().take(12).collect::<String>())
+            }
+            Self::RemoveWorktree(path) => format!("Remove {} and its directory, including ignored files. Git checks for uncommitted changes.", path.display()),
+            Self::Pull => "Fetch from the configured upstream and fast-forward the current branch when possible.".into(),
+            Self::Push => "Publish commits to the destination selected by this repository's Git configuration.".into(),
+            _ => return None,
+        };
+        Some(message)
+    }
+
     pub fn apply(&self, repo: &Path) -> Result<()> {
         let (command, paths): (&[&str], &[OsString]) = match self {
             Self::Stage(paths) => (&["add"], paths),
@@ -619,75 +659,4 @@ fn patch_output(repo: &Path, command: &str, extra: &[&str]) -> Result<String> {
     args.extend_from_slice(extra);
     let args: Vec<_> = args.into_iter().map(OsStr::new).collect();
     Ok(String::from_utf8_lossy(&git(repo, &args)?).into_owned())
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Scope {
-    #[default]
-    Local,
-    Global,
-    Worktree,
-    System,
-}
-impl Scope {
-    pub fn flag(self) -> &'static str {
-        match self {
-            Self::Local => "--local",
-            Self::Global => "--global",
-            Self::Worktree => "--worktree",
-            Self::System => "--system",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Local => "Repository",
-            Self::Global => "Global",
-            Self::Worktree => "Worktree",
-            Self::System => "System",
-        }
-    }
-}
-pub type Entries = Vec<(String, String)>;
-pub fn settings(repo: &Path, scope: Scope) -> Result<Entries> {
-    let data = git(
-        repo,
-        &[
-            "config".as_ref(),
-            scope.flag().as_ref(),
-            "--null".as_ref(),
-            "--no-includes".as_ref(),
-            "--list".as_ref(),
-        ],
-    )?;
-    let mut entries = Vec::new();
-    for record in data.split(|&b| b == 0).filter(|r| !r.is_empty()) {
-        let line = std::str::from_utf8(record).map_err(|e| e.to_string())?;
-        let (key, value) = line.split_once('\n').unwrap_or((line, ""));
-        entries.push((key.to_owned(), value.to_owned()));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(entries)
-}
-
-#[derive(Clone, Copy)]
-pub enum ConfigEdit {
-    Set,
-    Add,
-    Remove,
-}
-pub fn edit_setting(
-    repo: &Path,
-    scope: Scope,
-    edit: ConfigEdit,
-    key: &str,
-    value: &str,
-) -> Result<()> {
-    let mut args = vec!["config", scope.flag()];
-    match edit {
-        ConfigEdit::Set => {}
-        ConfigEdit::Add => args.push("--add"),
-        ConfigEdit::Remove => args.extend(["--fixed-value", "--unset"]),
-    }
-    args.extend(["--", key, value]);
-    output(repo, &args).map(|_| ())
 }

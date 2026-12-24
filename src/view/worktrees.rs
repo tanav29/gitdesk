@@ -42,7 +42,13 @@ fn add_worktree(s: &mut Desk) {
     }
 }
 
-pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
+pub(super) fn view(
+    s: &Desk,
+    data: &Snapshot,
+    k: &Kit,
+    layers: &mut Vec<El>,
+    actions: &mut Vec<El>,
+) -> El {
     let form = &s.worktrees;
     let mut modes = row().gap(4.0);
     for (name, mode) in [
@@ -66,10 +72,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 .build(k),
         );
     }
-    let mut body = col()
-        .gap(8.0)
-        .child(heading("Worktrees", 20.0))
-        .child(modes);
+    let mut body = col().gap(4.0).child(heading("Worktrees", 20.0));
     let mut fields = row().gap(8.0).center_y();
     let mut branch_ready = true;
     if form.mode == WorktreeMode::NewBranch {
@@ -107,6 +110,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 })
                 .label("Existing local branch")
                 .appearance(SelectAppearance::Field)
+                .placement(Placement::TopStart)
                 .width(208.0)
                 .disabled(s.busy || branches.is_empty())
                 .open(form.picker)
@@ -136,6 +140,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                     .current(Some(form.start.as_deref().unwrap_or("HEAD")))
                     .label("Start at")
                     .appearance(SelectAppearance::Field)
+                    .placement(Placement::TopStart)
                     .width(174.0)
                     .disabled(s.busy)
                     .open(form.start_picker)
@@ -148,40 +153,40 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                     .build(k, layers),
             );
     }
-    body = body.child(
-        fields.child(
-            button("Add worktree")
-                .icon(&icons::PLUS)
-                .variant(ButtonVariant::Contrast)
-                .help("Create a folder beside the main repository")
-                .disabled(s.busy || !branch_ready || add_action(form).is_none())
-                .on_press(add_worktree)
-                .build(k)
-                .h(30.0)
-                .key("add-worktree"),
-        ),
-    );
-    if form.mode != WorktreeMode::Existing && form.start.as_deref() == Some(CUSTOM_REVISION) {
-        body = body.child(
+    actions.push(modes);
+    let custom_revision =
+        form.mode != WorktreeMode::Existing && form.start.as_deref() == Some(CUSTOM_REVISION);
+    if custom_revision {
+        actions.push(fields);
+        fields = action_row().child(
             TextInput::new(&form.revision)
-                .width(None)
                 .height(30.0)
                 .label("Starting revision")
-                .placeholder("Commit, tag, or revision")
+                .placeholder("Revision")
                 .on_edit(|s: &mut Desk| &mut s.worktrees.revision)
                 .on_submit(|s: &mut Desk, _| add_worktree(s))
                 .disabled(s.busy)
                 .build(k)
+                .grow(1.0)
+                .min_w(0.0)
                 .key("worktree-revision")
                 .autofocus(),
         );
     }
-    body = body.child(divider());
-    if let Some(path) = &form.removing {
-        return col().gap(8.0).child(heading("Remove worktree", 20.0)).child(label(format!("Remove {} and its directory, including ignored files? Git will check for uncommitted changes.", path.display()), 14.0, 500.0, INK).wrap_anywhere())
-            .child(row().gap(8.0).child(command(k, "Remove worktree", Action::RemoveWorktree(path.clone()), s.busy))
-            .child(button("Cancel").disabled(s.busy).on_press(|s: &mut Desk| s.worktrees.removing = None).build(k)));
+    if form.mode != WorktreeMode::NewBranch && !custom_revision {
+        fields = fields.child(el().grow(1.0));
     }
+    actions.push(
+        fields.child(
+            action_button("Add worktree")
+                .icon(&icons::PLUS)
+                .help("Create a folder beside the main repository")
+                .disabled(s.busy || !branch_ready || add_action(form).is_none())
+                .on_press(add_worktree)
+                .build(k)
+                .key("add-worktree"),
+        ),
+    );
     for tree in &data.worktrees {
         let name = tree.branch.as_deref().unwrap_or(if tree.bare {
             "Bare repository"
@@ -206,47 +211,64 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 MUTED,
             ));
         }
-        body = body.child(title).child(
+        let mut info = col().gap(3.0).grow(1.0).min_w(0.0).child(title).child(
             label(tree.path.display().to_string(), 13.0, 400.0, MUTED)
-                .wrap_anywhere()
-                .selectable(true),
+                .truncate_middle()
+                .help(tree.path.display().to_string()),
         );
         for (status, reason) in [("Locked", &tree.locked), ("Missing", &tree.prunable)] {
             if let Some(reason) = reason {
-                body = body.child(
+                info = info.child(
                     label(format!("{status} {reason}").trim(), 12.0, 500.0, MUTED).wrap_anywhere(),
                 );
             }
         }
-        let mut controls = row().gap(6.0);
-        if !tree.current && tree.prunable.is_none() {
-            let path = tree.path.clone();
-            controls = controls.child(
-                button("Open")
-                    .disabled(s.busy)
-                    .on_press(move |s: &mut Desk| s.open(path.clone()))
-                    .build(k),
+        let target = ActionTarget::Worktree(tree.path.clone());
+        let actionable = !tree.main || (!tree.current && tree.prunable.is_none());
+        if actionable && s.action_target.as_ref() == Some(&target) {
+            let mut controls = action_row().child(
+                label(name, 13.0, 600.0, INK)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
             );
-        }
-        if !tree.main {
-            let lock = tree.locked.is_none();
-            controls = controls.child(command(
-                k,
-                if lock { "Lock" } else { "Unlock" },
-                Action::LockWorktree(tree.path.clone(), lock),
-                s.busy,
-            ));
-            if !tree.current {
+            if !tree.current && tree.prunable.is_none() {
                 let path = tree.path.clone();
                 controls = controls.child(
-                    button("Remove…")
-                        .disabled(s.busy || !lock)
-                        .on_press(move |s: &mut Desk| s.worktrees.removing = Some(path.clone()))
+                    button("Open")
+                        .disabled(s.busy)
+                        .on_press(move |s: &mut Desk| s.open(path.clone()))
                         .build(k),
                 );
             }
+            if !tree.main {
+                let lock = tree.locked.is_none();
+                controls = controls.child(command(
+                    k,
+                    if lock { "Lock" } else { "Unlock" },
+                    Action::LockWorktree(tree.path.clone(), lock),
+                    s.busy,
+                ));
+                if !tree.current {
+                    let path = tree.path.clone();
+                    controls = controls.child(
+                        button("Remove…")
+                            .disabled(s.busy || !lock)
+                            .on_press(move |s: &mut Desk| {
+                                s.act(Action::RemoveWorktree(path.clone()))
+                            })
+                            .build(k),
+                    );
+                }
+            }
+            actions.insert(0, controls);
         }
-        body = body.child(controls).child(divider());
+        let item = if actionable {
+            target_row(s, target, name, info).key(format!("worktree-row-{}", tree.path.display()))
+        } else {
+            info.px(8.0).py(7.0)
+        };
+        body = body.child(item).child(divider());
     }
     scroll_list(body)
 }

@@ -1,9 +1,12 @@
-use super::{Desk, INK, MUTED, button, command, divider, label, scroll_list};
+use super::{
+    ActionTarget, Desk, INK, MUTED, action_button, action_row, command, divider, label,
+    scroll_list, target_row,
+};
 use crate::git::{Action, Change, Snapshot};
-use rune::{El, col, row};
-use rune_kit::{ButtonVariant, Checkbox, Kit, TextInput};
+use rune::{El, col, el, row};
+use rune_kit::{Checkbox, Kit, TextInput};
 
-pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit) -> El {
+pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, actions: &mut Vec<El>) -> El {
     let include_untracked = s.stash.include_untracked;
     let can_stash = data.has_head
         && !data.changes.iter().any(Change::conflict)
@@ -11,8 +14,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit) -> El {
             .changes
             .iter()
             .any(|change| include_untracked || change.index != b'?');
-    let create = button("Stash changes")
-        .variant(ButtonVariant::Contrast)
+    let create = action_button("Stash changes")
         .disabled(s.busy || !can_stash)
         .on_press(|s: &mut Desk| {
             s.act(Action::Stash(
@@ -33,101 +35,100 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .key("stash-message");
-    let mut form = col()
-        .gap(8.0)
-        .child(row().gap(8.0).center_y().child(message).child(create))
-        .child(
-            Checkbox::new(include_untracked)
-                .label("Include untracked files")
-                .disabled(s.busy || !data.has_head)
-                .on_toggle(|s: &mut Desk| s.stash.include_untracked = !s.stash.include_untracked)
-                .build(k)
-                .key("stash-include-untracked"),
-        );
+    let include = Checkbox::new(include_untracked)
+        .label("Include untracked files")
+        .disabled(s.busy || !data.has_head)
+        .on_toggle(|s: &mut Desk| s.stash.include_untracked = !s.stash.include_untracked)
+        .build(k)
+        .key("stash-include-untracked");
+    let mut list = col()
+        .gap(4.0)
+        .child(label("Saved stashes", 17.0, 650.0, INK));
     if !data.has_head {
-        form = form.child(label(
+        list = list.child(label(
             "Make an initial commit before stashing changes.",
             13.0,
             400.0,
             MUTED,
         ));
     } else if data.changes.iter().any(Change::conflict) {
-        form = form.child(label(
+        list = list.child(label(
             "Resolve conflicts before stashing changes.",
             13.0,
             400.0,
             MUTED,
         ));
     }
-
-    let mut list = col().gap(4.0);
     if data.stashes.is_empty() {
         list = list.child(label("No stashes yet.", 14.0, 400.0, MUTED));
     }
     for stash in &data.stashes {
-        let action = |pop| Action::RestoreStash {
-            stash: stash.clone(),
-            pop,
-            restore_index: s.stash.restore_index,
-        };
         list = list
             .child(
-                row()
-                    .h(36.0)
-                    .gap(8.0)
-                    .center_y()
+                target_row(
+                    s,
+                    ActionTarget::Stash(stash.reference.clone(), stash.id.clone()),
+                    format!("{} {}", stash.reference, stash.description),
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .child(
+                            label(&stash.reference, 12.0, 500.0, MUTED)
+                                .w(86.0)
+                                .truncate(),
+                        )
+                        .child(
+                            label(&stash.description, 14.0, 500.0, INK)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        ),
+                )
+                .key(format!("stash-row-{}", stash.reference)),
+            )
+            .child(divider());
+
+        if s.action_target.as_ref()
+            == Some(&ActionTarget::Stash(
+                stash.reference.clone(),
+                stash.id.clone(),
+            ))
+        {
+            let action = |pop| Action::RestoreStash {
+                stash: stash.clone(),
+                pop,
+                restore_index: s.stash.restore_index,
+            };
+            actions.push(
+                action_row()
+                    .child(label(&stash.reference, 13.0, 600.0, INK))
+                    .child(el().grow(1.0))
                     .child(
-                        label(&stash.reference, 12.0, 500.0, MUTED)
-                            .w(86.0)
-                            .truncate(),
-                    )
-                    .child(
-                        label(&stash.description, 14.0, 500.0, INK)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
+                        Checkbox::new(s.stash.restore_index)
+                            .label("Restore staged state")
+                            .disabled(s.busy)
+                            .on_toggle(|s: &mut Desk| {
+                                s.stash.restore_index = !s.stash.restore_index
+                            })
+                            .build(k)
+                            .key("stash-restore-index"),
                     )
                     .child(
                         command(k, "Apply", action(false), s.busy)
-                            .w(64.0)
-                            .label(format!("Apply {}", stash.reference))
+                            .help("Apply changes and keep the stash")
                             .key(format!("apply-{}", stash.reference)),
                     )
                     .child(
                         command(k, "Pop", action(true), s.busy)
-                            .w(64.0)
-                            .label(format!("Pop {}", stash.reference))
+                            .help("Apply changes and remove the stash on success")
                             .key(format!("pop-{}", stash.reference)),
                     ),
-            )
-            .child(divider());
+            );
+        }
     }
-
-    col()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(8.0)
-        .child(form)
-        .child(divider())
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(label("Saved stashes", 15.0, 600.0, INK).grow(1.0))
-                .child(
-                    Checkbox::new(s.stash.restore_index)
-                        .label("Restore staged state")
-                        .disabled(s.busy || data.stashes.is_empty())
-                        .on_toggle(|s: &mut Desk| s.stash.restore_index = !s.stash.restore_index)
-                        .build(k)
-                        .key("stash-restore-index"),
-                ),
-        )
-        .child(label(
-            "Apply keeps the stash. Pop removes it after a successful restore.",
-            12.0,
-            400.0,
-            MUTED,
-        ))
-        .child(scroll_list(list))
+    actions.push(action_row().child(include));
+    actions.push(action_row().child(message).child(create));
+    scroll_list(list)
 }

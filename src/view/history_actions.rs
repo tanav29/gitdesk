@@ -20,7 +20,7 @@ pub(super) fn menu(s: &Desk, bare: bool, k: &Kit, layers: &mut Vec<El>) -> El {
         .trigger(trigger)
         .open(s.history_menu)
         .on_close(|s: &mut Desk| s.history_menu = false)
-        .placement(Placement::BottomEnd)
+        .placement(Placement::TopEnd)
         .item(MenuItem::new("Tag this commit…").on_select(|s: &mut Desk| {
             if let Some(commit) = &s.selected_commit {
                 s.tags.target = TextEdit::new(&commit.id);
@@ -58,7 +58,13 @@ pub(super) fn menu(s: &Desk, bare: bool, k: &Kit, layers: &mut Vec<El>) -> El {
     menu.build(k, layers)
 }
 
-pub(super) fn form(s: &Desk, data: &Snapshot, form: &HistoryForm, k: &Kit) -> El {
+pub(super) fn form(
+    s: &Desk,
+    data: &Snapshot,
+    form: &HistoryForm,
+    k: &Kit,
+    actions: &mut Vec<El>,
+) -> El {
     let commit = &form.commit;
     let title = form.action.label();
     let mut body = col().gap(10.0).child(heading(title, 20.0)).child(
@@ -165,36 +171,40 @@ pub(super) fn form(s: &Desk, data: &Snapshot, form: &HistoryForm, k: &Kit) -> El
         HistoryAction::Squash(_) => {
             ready &= !form.message.text.trim().is_empty()
                 && form.checkout.id.as_deref() != Some(&commit.id);
-            body = body.child(label(format!("Replace the linear range from {} through HEAD with one commit. This rewrites commit IDs and preserves your staged and unstaged changes.", commit.short_id), 14.0, 400.0, MUTED).wrap_anywhere())
-                .child(TextInput::new(&form.message).label("Squash commit message").placeholder("Squash commit message")
-                    .disabled(s.busy).on_edit(|s: &mut Desk| &mut s.history_form.as_mut().unwrap().message)
-                    .build(k).key("squash-message"));
+            body = body.child(label(format!("Replace the linear range from {} through HEAD with one commit. This rewrites commit IDs and preserves your staged and unstaged changes.", commit.short_id), 14.0, 400.0, MUTED).wrap_anywhere());
+            actions.push(
+                TextInput::new(&form.message)
+                    .label("Squash commit message")
+                    .placeholder("Squash commit message")
+                    .disabled(s.busy)
+                    .on_edit(|s: &mut Desk| &mut s.history_form.as_mut().unwrap().message)
+                    .build(k)
+                    .key("squash-message"),
+            );
             action = HistoryAction::Squash(form.message.text.clone());
         }
     }
-    scroll_list(
-        body.child(
-            row()
-                .gap(8.0)
-                .child(
-                    command(
-                        k,
-                        title,
-                        Action::History {
-                            checkout: form.checkout.clone(),
-                            target: commit.id.clone(),
-                            action,
-                        },
-                        !ready,
-                    )
+    let operation = Action::History {
+        checkout: form.checkout.clone(),
+        target: commit.id.clone(),
+        action,
+    };
+    actions.push(
+        action_row()
+            .justify_end()
+            .child(
+                button("Cancel")
+                    .disabled(s.busy)
+                    .on_press(|s: &mut Desk| s.history_form = None)
+                    .build(k),
+            )
+            .child(
+                action_button(title)
+                    .disabled(!ready)
+                    .on_press(move |s: &mut Desk| s.act(operation.clone()))
+                    .build(k)
                     .key("confirm-history-action"),
-                )
-                .child(
-                    button("Cancel")
-                        .disabled(s.busy)
-                        .on_press(|s: &mut Desk| s.history_form = None)
-                        .build(k),
-                ),
-        ),
-    )
+            ),
+    );
+    scroll_list(body)
 }

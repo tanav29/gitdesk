@@ -13,13 +13,17 @@ impl Desk {
     }
 }
 
-pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
+pub(super) fn view(
+    s: &Desk,
+    data: &Snapshot,
+    k: &Kit,
+    layers: &mut Vec<El>,
+    actions: &mut Vec<El>,
+) -> El {
     let form = col()
         .gap(8.0)
-        .child(heading("Tags", 20.0))
         .child(
-            row()
-                .gap(8.0)
+            action_row()
                 .child(
                     TextInput::new(&s.tags.name)
                         .label("Tag name")
@@ -42,8 +46,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 ),
         )
         .child(
-            row()
-                .gap(8.0)
+            action_row()
                 .child(
                     TextInput::new(&s.tags.message)
                         .label("Annotation")
@@ -55,42 +58,14 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                         .key("tag-message"),
                 )
                 .child(
-                    button("Create tag")
+                    action_button("Create tag")
                         .on_press(Desk::create_tag)
                         .disabled(s.busy || s.tags.name.text.trim().is_empty())
                         .build(k)
                         .key("create-tag"),
                 ),
-        )
-        .child(divider());
-    let mut body = form;
-    if let Some(tag) = &s.tags.deleting {
-        return col()
-            .gap(8.0)
-            .child(
-                label(
-                    format!("Delete local tag {} at {}?", tag.name, tag.short_target),
-                    14.0,
-                    600.0,
-                    INK,
-                )
-                .wrap_anywhere(),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        command(k, "Delete tag", Action::DeleteTag(tag.clone()), s.busy)
-                            .key("confirm-delete-tag"),
-                    )
-                    .child(
-                        button("Cancel")
-                            .disabled(s.busy)
-                            .on_press(|s: &mut Desk| s.tags.deleting = None)
-                            .build(k),
-                    ),
-            );
-    }
+        );
+    let mut body = col().gap(4.0).child(heading("Tags", 20.0));
     if let Some(tag) = &s.tags.publishing {
         let remote = s
             .tags
@@ -102,6 +77,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
             .label("Remote")
             .placeholder("Choose a remote")
             .appearance(SelectAppearance::Field)
+            .placement(Placement::TopStart)
             .width(200.0)
             .open(s.tags.remote_picker)
             .disabled(s.busy)
@@ -112,10 +88,27 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 s.tags.remote_picker = false;
             })
             .build(k, layers);
-        return col()
-            .gap(8.0)
-            .child(heading("Push tag", 20.0))
-            .child(
+        let operation = Action::PushTag(tag.clone(), remote.unwrap_or_default().into());
+        actions.push(
+            action_row()
+                .child(picker)
+                .child(el().grow(1.0))
+                .child(
+                    button("Cancel")
+                        .disabled(s.busy)
+                        .on_press(|s: &mut Desk| s.tags.publishing = None)
+                        .build(k),
+                )
+                .child(
+                    action_button("Push tag")
+                        .disabled(s.busy || remote.is_none())
+                        .on_press(move |s: &mut Desk| s.act(operation.clone()))
+                        .build(k)
+                        .key("confirm-push-tag"),
+                ),
+        );
+        return scroll_list(
+            col().gap(8.0).child(heading("Push tag", 20.0)).child(
                 label(
                     format!(
                         "Publish {} at {} to the selected remote.",
@@ -126,28 +119,24 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                     INK,
                 )
                 .wrap_anywhere(),
-            )
-            .child(picker)
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        command(
-                            k,
-                            "Push tag",
-                            Action::PushTag(tag.clone(), remote.unwrap_or_default().into()),
-                            s.busy || remote.is_none(),
-                        )
-                        .key("confirm-push-tag"),
-                    )
-                    .child(
-                        button("Cancel")
-                            .disabled(s.busy)
-                            .on_press(|s: &mut Desk| s.tags.publishing = None)
-                            .build(k),
-                    ),
-            );
+            ),
+        );
     }
+    if let Some(ActionTarget::Tag(name)) = &s.action_target
+        && let Some(tag) = data.tags.iter().find(|tag| &tag.name == name)
+    {
+        actions.push(
+            action_row()
+                .child(
+                    label(name, 13.0, 600.0, INK)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(tag_menu(s, tag, data, k, layers)),
+        );
+    }
+    actions.push(form);
     for tag in &data.tags {
         let kind = if tag.annotated {
             "Annotated"
@@ -156,31 +145,31 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
         };
         body = body
             .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(
-                                label(&tag.name, 15.0, 600.0, INK)
-                                    .truncate()
-                                    .help(&tag.name),
-                            )
-                            .child(
-                                label(
-                                    format!("{kind} · {}  {}", tag.short_target, tag.subject),
-                                    12.0,
-                                    400.0,
-                                    MUTED,
-                                )
+                target_row(
+                    s,
+                    ActionTarget::Tag(tag.name.clone()),
+                    &tag.name,
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            label(&tag.name, 15.0, 600.0, INK)
                                 .truncate()
-                                .help(&tag.subject),
-                            ),
-                    )
-                    .child(tag_menu(s, tag, data, k, layers)),
+                                .help(&tag.name),
+                        )
+                        .child(
+                            label(
+                                format!("{kind} · {}  {}", tag.short_target, tag.subject),
+                                12.0,
+                                400.0,
+                                MUTED,
+                            )
+                            .truncate()
+                            .help(&tag.subject),
+                        ),
+                )
+                .key(format!("tag-row-{}", tag.name)),
             )
             .child(divider());
     }
@@ -206,7 +195,7 @@ fn tag_menu(s: &Desk, tag: &crate::git::Tag, data: &Snapshot, k: &Kit, layers: &
         )
         .open(s.tags.menu.as_ref() == Some(&tag.name))
         .on_close(|s: &mut Desk| s.tags.menu = None)
-        .placement(Placement::BottomEnd)
+        .placement(Placement::TopEnd)
         .item(
             MenuItem::new("View target commit").on_select(move |s: &mut Desk| {
                 if let Some(repo) = s.workspace.selected.clone() {
@@ -243,7 +232,7 @@ fn tag_menu(s: &Desk, tag: &crate::git::Tag, data: &Snapshot, k: &Kit, layers: &
     menu.item(
         MenuItem::new("Delete local tag…").on_select(move |s: &mut Desk| {
             s.tags.menu = None;
-            s.tags.deleting = Some(item.clone());
+            s.act(Action::DeleteTag(item.clone()));
         }),
     )
     .build(k, layers)
