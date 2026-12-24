@@ -6,17 +6,41 @@ mod readme;
 mod tests;
 mod view;
 
-use git::{Action, CommitOptions, ConfigEdit, Entries, Scope, Snapshot};
+use git::{Action, CommitOptions, Snapshot};
+use rune::time::Instant;
 use rune::{AppSpec, Chord, KeyEvent, Latest, TextEdit, Tx};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const PRIMARY_KEY: &str = if cfg!(target_os = "macos") {
     "⌘"
 } else {
     "Ctrl"
 };
+
+const LOCAL_TTL: Duration = Duration::from_secs(5);
+const GITHUB_TTL: Duration = Duration::from_secs(60);
+
+struct Cached<T> {
+    value: T,
+    loaded: Instant,
+}
+
+impl<T> Cached<T> {
+    fn new(value: T) -> Self {
+        Self {
+            value,
+            loaded: Instant::now(),
+        }
+    }
+
+    fn fresh(&self, ttl: Duration) -> bool {
+        self.loaded.elapsed() < ttl
+    }
+}
 
 const MIN_WINDOW_SIZE: (f32, f32) = (740.0, 460.0);
 
@@ -37,25 +61,23 @@ enum Tab {
     History,
     Branches,
     Stashes,
-    Settings,
     GitHub,
     Tags,
     Worktrees,
 }
 
-#[derive(Default)]
-struct Workspace {
-    selected: Option<PathBuf>,
-    snapshot: Option<Snapshot>,
-    notice: String,
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum DiffRequest {
+    WorkingTree(bool),
+    Commit(String),
+    Compare(String, String),
 }
 
 #[derive(Default)]
-struct ConfigForm {
-    scope: Scope,
-    entries: Entries,
-    key: TextEdit,
-    value: TextEdit,
+struct Workspace {
+    selected: Option<PathBuf>,
+    snapshot: Option<Arc<Snapshot>>,
+    notice: String,
 }
 
 #[derive(Default)]
@@ -63,7 +85,6 @@ struct TagForm {
     name: TextEdit,
     target: TextEdit,
     message: TextEdit,
-    deleting: Option<git::Tag>,
     publishing: Option<git::Tag>,
     menu: Option<String>,
     remote: Option<String>,
@@ -79,7 +100,6 @@ struct WorktreeForm {
     start_picker: bool,
     revision: TextEdit,
     mode: git::WorktreeMode,
-    removing: Option<PathBuf>,
 }
 
 struct StashForm {
@@ -110,17 +130,74 @@ struct BranchComparison {
 enum BranchPrompt {
     Rename(String),
     CreateFrom(String),
-    Delete(String),
 }
+
+#[derive(Clone, PartialEq, Eq)]
+enum ActionTarget {
+    Branch(String, bool),
+    Tag(String),
+    Stash(String, String),
+    Worktree(PathBuf),
+}
+
+struct GitHubRead<T: Send + 'static> {
+    data: Option<T>,
+    error: Option<String>,
+    checked: Option<Instant>,
+    loading: bool,
+    task: Latest<git::Result<T>>,
+}
+
+impl<T: Send + 'static> Default for GitHubRead<T> {
+    fn default() -> Self {
+        Self {
+            data: None,
+            error: None,
+            checked: None,
+            loading: false,
+            task: Latest::default(),
+        }
+    }
+}
+
+impl<T: Send + 'static> GitHubRead<T> {
+    fn load(&mut self, force: bool, job: impl FnOnce() -> git::Result<T> + Send + 'static) {
+        if self.loading || (!force && self.checked.is_some_and(|t| t.elapsed() < GITHUB_TTL)) {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        self.task.request((), move |()| job());
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(result) = self.task.take() else {
+            return false;
+        };
+        self.loading = false;
+        self.checked = Some(Instant::now());
+        match result {
+            Ok(data) => self.data = Some(data),
+            Err(error) => self.error = Some(error),
+        }
+        true
+    }
+
+    fn set_waker(&mut self, waker: &rune::Waker) {
+        self.task.set_waker(waker.clone());
+    }
+}
+
+type GitHubLists = [GitHubRead<Vec<github::Entry>>; github::Section::ALL.len()];
 
 struct GitHubThread {
     number: u64,
     title: String,
     url: String,
-    conversation: Option<github::Conversation>,
+    conversation: GitHubRead<github::Conversation>,
     draft: TextEdit,
     show_diff: bool,
-    patch: Option<String>,
+    patch: GitHubRead<String>,
     diff_pages: usize,
 }
 
@@ -129,11 +206,7 @@ enum Update {
     ReadmeLink(git::Result<project::LinkPreview>),
     Folder(git::Result<Vec<project::Entry>>),
     File(git::Result<(PathBuf, project::Highlighted)>),
-    Settings(git::Result<Entries>, git::Result<()>),
-    GitHub(git::Result<Vec<github::Entry>>),
-    GitHubConversation(git::Result<github::Conversation>),
-    GitHubComment(git::Result<git::Result<github::Conversation>>),
-    GitHubDiff(git::Result<String>),
+    GitHubComment(git::Result<()>),
     Repository {
         path: PathBuf,
         snapshot: git::Result<Snapshot>,
@@ -142,7 +215,7 @@ enum Update {
     },
     IntegrationPreview(git::Result<git::Integration>),
     TaggedCommit(git::Result<git::Commit>),
-    Diff(git::Result<String>),
+    Diff(DiffRequest, git::Result<String>),
     ComparisonBranches(git::Result<Vec<String>>),
 }
 
@@ -225,9 +298,23 @@ fn launch_external(path: &Path, target: ExternalTarget) -> std::io::Result<()> {
 
 struct Desk {
     workspace: Workspace,
+    snapshots: HashMap<PathBuf, Cached<Arc<Snapshot>>>,
+    diffs: HashMap<DiffRequest, Cached<Arc<str>>>,
+    active_diff: Option<DiffRequest>,
+    folder_loaded: Option<Instant>,
+    readme_loaded: Option<Instant>,
+    comparison_loaded: Option<Instant>,
+    stats_cache: HashMap<PathBuf, Cached<git::Result<github::Stats>>>,
+    branch_pr_cache: HashMap<PathBuf, Cached<git::Result<Vec<github::BranchPullRequest>>>>,
     recent: Vec<PathBuf>,
+    managing_projects: bool,
+    managed_project: Option<PathBuf>,
     github_stats: Option<github::Stats>,
     stats_task: Latest<(PathBuf, git::Result<github::Stats>)>,
+    branch_prs: Vec<github::BranchPullRequest>,
+    branch_pr_error: bool,
+    branch_pr_loading: bool,
+    branch_pr_task: Latest<(PathBuf, git::Result<Vec<github::BranchPullRequest>>)>,
     readme: readme::Readme,
     folder: PathBuf,
     file_search: TextEdit,
@@ -240,28 +327,32 @@ struct Desk {
     commit_options: CommitOptions,
     commit_menu_open: bool,
     selected_changes: [HashSet<OsString>; 2],
-    patch: String,
+    patch: Arc<str>,
     diff_pages: usize,
     selected_commit: Option<git::Commit>,
     history_form: Option<view::HistoryForm>,
     history_menu: bool,
     integration: Option<git::Integration>,
-    recovery: Option<(git::Operation, git::Recovery)>,
     comparison: BranchComparison,
     opening: bool,
     path: TextEdit,
     branch_name: TextEdit,
+    action_target: Option<ActionTarget>,
     branch_menu: Option<String>,
     branch_prompt: Option<BranchPrompt>,
     branch_prompt_name: TextEdit,
-    config: ConfigForm,
     tags: TagForm,
     worktrees: WorktreeForm,
     stash: StashForm,
     github_section: github::Section,
-    github_entries: Vec<github::Entry>,
+    github_lists: GitHubLists,
+    github_lists_by_repo: HashMap<PathBuf, GitHubLists>,
     github_thread: Option<GitHubThread>,
+    last_github_thread: Option<GitHubThread>,
+    github_waker: rune::Waker,
     open_menu: bool,
+    remote_menu: bool,
+    confirmation: Option<(PathBuf, Action)>,
     task: Latest<Update>,
     busy: bool,
 }
@@ -270,9 +361,23 @@ impl Desk {
     fn new(initial: Option<PathBuf>) -> Self {
         let mut desk = Self {
             workspace: Workspace::default(),
+            snapshots: HashMap::new(),
+            diffs: HashMap::new(),
+            active_diff: None,
+            folder_loaded: None,
+            readme_loaded: None,
+            comparison_loaded: None,
+            stats_cache: HashMap::new(),
+            branch_pr_cache: HashMap::new(),
             recent: project::load_recent(),
+            managing_projects: false,
+            managed_project: None,
             github_stats: None,
             stats_task: Latest::default(),
+            branch_prs: Vec::new(),
+            branch_pr_error: false,
+            branch_pr_loading: false,
+            branch_pr_task: Latest::default(),
             readme: readme::Readme::default(),
             folder: PathBuf::new(),
             file_search: TextEdit::new(""),
@@ -282,31 +387,35 @@ impl Desk {
             opening: true,
             path: TextEdit::new(""),
             branch_name: TextEdit::new(""),
+            action_target: None,
             branch_menu: None,
             branch_prompt: None,
             branch_prompt_name: TextEdit::new(""),
-            config: ConfigForm::default(),
             tags: TagForm::default(),
             worktrees: WorktreeForm::default(),
             stash: StashForm::default(),
             github_section: github::Section::default(),
-            github_entries: Vec::new(),
+            github_lists: Default::default(),
+            github_lists_by_repo: HashMap::new(),
             github_thread: None,
+            last_github_thread: None,
+            github_waker: Arc::new(|| {}),
             open_menu: false,
+            remote_menu: false,
             tab: Tab::Changes,
             draft: TextEdit::new(""),
             drafts: HashMap::new(),
             commit_options: CommitOptions::default(),
             commit_menu_open: false,
             selected_changes: Default::default(),
-            patch: String::new(),
+            patch: Arc::default(),
             diff_pages: 1,
             selected_commit: None,
             history_form: None,
             history_menu: false,
             integration: None,
-            recovery: None,
             comparison: BranchComparison::default(),
+            confirmation: None,
             task: Latest::default(),
             busy: false,
         };
@@ -322,6 +431,7 @@ impl Desk {
         }
         self.busy = true;
         self.commit_menu_open = false;
+        self.remote_menu = false;
         self.branch_menu = None;
         self.history_menu = false;
         self.workspace.notice = message.to_owned();
@@ -329,6 +439,17 @@ impl Desk {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if self.busy {
+            return;
+        }
+        if let Some(cached) = self
+            .snapshots
+            .get(&path)
+            .filter(|data| data.fresh(LOCAL_TTL))
+        {
+            self.finish_open(path, Arc::clone(&cached.value));
+            return;
+        }
         self.path = TextEdit::new(path.to_string_lossy());
         self.start("Opening repository…", move || {
             Update::Opened(
@@ -364,6 +485,9 @@ impl Desk {
     }
 
     fn load_readme(&mut self, refresh: bool) {
+        if !refresh && self.readme_loaded.is_some_and(|t| t.elapsed() < LOCAL_TTL) {
+            return;
+        }
         if self
             .workspace
             .snapshot
@@ -433,6 +557,7 @@ impl Desk {
             return;
         };
         self.folder = folder.clone();
+        self.folder_loaded = None;
         self.file_search = TextEdit::new("");
         self.start("Reading folder?", move || {
             Update::Folder(project::entries(&root, &folder))
@@ -445,6 +570,7 @@ impl Desk {
         };
         let query = self.file_search.text.trim().to_owned();
         self.folder = PathBuf::new();
+        self.folder_loaded = None;
         self.start("Searching project?", move || {
             Update::Folder(project::search(&root, &query))
         });
@@ -464,72 +590,81 @@ impl Desk {
         });
     }
 
-    fn load_github(&mut self, section: github::Section) {
-        if self.busy {
-            return;
-        }
-        let Some(path) = self.workspace.selected.clone() else {
+    fn github_list(&self) -> &GitHubRead<Vec<github::Entry>> {
+        &self.github_lists[self.github_section as usize]
+    }
+
+    fn select_github_section(&mut self, section: github::Section) {
+        self.close_github_thread();
+        self.github_section = section;
+        self.show_github(false);
+    }
+
+    fn show_github(&mut self, force: bool) {
+        let Some(repo) = self.workspace.selected.clone() else {
             return;
         };
-        self.github_section = section;
-        self.github_thread = None;
-        self.github_entries.clear();
-        self.start("Loading GitHub…", move || {
-            Update::GitHub(github::list(&path, section))
-        });
+        let section = self.github_section;
+        if let Some(thread) = &mut self.github_thread {
+            let url = thread.url.clone();
+            if thread.show_diff {
+                thread.patch.load(force, move || github::diff(&repo, &url));
+            } else {
+                thread
+                    .conversation
+                    .load(force, move || github::conversation(&repo, section, &url));
+            }
+        } else {
+            self.github_lists[section as usize].load(force, move || github::list(&repo, section));
+        }
+    }
+
+    fn close_github_thread(&mut self) {
+        if let Some(thread) = self.github_thread.take() {
+            self.last_github_thread = Some(thread);
+            self.workspace.notice.clear();
+        }
     }
 
     fn open_github_thread(&mut self, url: String) {
-        if self.busy || self.github_section == github::Section::Runs {
-            return;
-        }
-        let Some(entry) = self.github_entries.iter().find(|entry| entry.url == url) else {
-            return;
-        };
-        self.github_thread = Some(GitHubThread {
-            number: entry.number.unwrap_or_default(),
-            title: entry.title.clone(),
-            url: entry.url.clone(),
-            conversation: None,
-            draft: TextEdit::new(""),
-            show_diff: false,
-            patch: None,
-            diff_pages: 1,
-        });
-        self.refresh_github_thread();
-    }
-
-    fn refresh_github_thread(&mut self) {
-        let (Some(repo), Some(thread)) = (&self.workspace.selected, &self.github_thread) else {
+        let Some(entry) = self
+            .github_list()
+            .data
+            .iter()
+            .flatten()
+            .find(|entry| entry.url == url)
+        else {
             return;
         };
-        let (repo, url) = (repo.clone(), thread.url.clone());
-        if thread.show_diff {
-            self.start("Loading changed files…", move || {
-                Update::GitHubDiff(github::diff(&repo, &url))
-            });
+        self.github_thread = if self
+            .last_github_thread
+            .as_ref()
+            .is_some_and(|thread| thread.url == url)
+        {
+            self.last_github_thread.take()
         } else {
-            let section = self.github_section;
-            self.start("Loading conversation…", move || {
-                Update::GitHubConversation(github::conversation(&repo, section, &url))
-            });
-        }
+            let mut conversation = GitHubRead::default();
+            conversation.set_waker(&self.github_waker);
+            let mut patch = GitHubRead::default();
+            patch.set_waker(&self.github_waker);
+            Some(GitHubThread {
+                number: entry.number.unwrap_or_default(),
+                title: entry.title.clone(),
+                url: entry.url.clone(),
+                conversation,
+                draft: TextEdit::new(""),
+                show_diff: false,
+                patch,
+                diff_pages: 1,
+            })
+        };
+        self.show_github(false);
     }
 
     fn show_github_diff(&mut self, show_diff: bool) {
-        if self.busy {
-            return;
-        }
-        let Some(thread) = &mut self.github_thread else {
-            return;
-        };
-        if thread.show_diff == show_diff {
-            return;
-        }
-        thread.show_diff = show_diff;
-        self.workspace.notice.clear();
-        if (show_diff && thread.patch.is_none()) || (!show_diff && thread.conversation.is_none()) {
-            self.refresh_github_thread();
+        if let Some(thread) = &mut self.github_thread {
+            thread.show_diff = show_diff;
+            self.show_github(false);
         }
     }
 
@@ -543,10 +678,7 @@ impl Desk {
         let (repo, url, body) = (repo.clone(), thread.url.clone(), thread.draft.text.clone());
         let section = self.github_section;
         self.start("Posting comment…", move || {
-            Update::GitHubComment(
-                github::comment(&repo, section, &url, &body)
-                    .map(|()| github::conversation(&repo, section, &url)),
-            )
+            Update::GitHubComment(github::comment(&repo, section, &url, &body))
         });
     }
 
@@ -561,27 +693,16 @@ impl Desk {
             .unwrap_or_default();
     }
 
-    fn settings(&mut self, scope: Scope, edit: Option<ConfigEdit>) {
-        let Some(repo) = self.workspace.selected.clone() else {
-            return;
-        };
-        if self.config.scope != scope {
-            self.config = ConfigForm {
-                scope,
-                ..Default::default()
-            };
-        }
-        let key = self.config.key.text.trim().to_owned();
-        let value = self.config.value.text.clone();
-        self.start("Reading Git configuration…", move || {
-            let result = edit.map_or(Ok(()), |mode| {
-                git::edit_setting(&repo, scope, mode, &key, &value)
-            });
-            Update::Settings(git::settings(&repo, scope), result)
-        });
-    }
-
     fn load_repo(&mut self, path: PathBuf, action: Option<Action>) {
+        if action.is_some() {
+            // Linked worktrees can share refs, tags and stashes.
+            self.snapshots.clear();
+            self.diffs.clear();
+            self.active_diff = None;
+            self.folder_loaded = None;
+            self.readme_loaded = None;
+            self.comparison_loaded = None;
+        }
         let progress = action.as_ref().map_or("Reading repository…".into(), |a| {
             format!("Running {}…", a.label().to_lowercase())
         });
@@ -602,7 +723,27 @@ impl Desk {
     }
 
     fn act(&mut self, action: Action) {
+        if self.busy || self.opening || self.confirmation.is_some() {
+            return;
+        }
         if let Some(repo) = self.workspace.selected.clone() {
+            if action.confirmation().is_some() {
+                self.commit_menu_open = false;
+                self.branch_menu = None;
+                self.open_menu = false;
+                self.remote_menu = false;
+                self.confirmation = Some((repo, action));
+            } else {
+                self.load_repo(repo, Some(action));
+            }
+        }
+    }
+
+    fn confirm_action(&mut self) {
+        if !self.busy
+            && let Some((repo, action)) = self.confirmation.take()
+            && self.workspace.selected.as_ref() == Some(&repo)
+        {
             self.load_repo(repo, Some(action));
         }
     }
@@ -633,29 +774,53 @@ impl Desk {
             Some(BranchPrompt::CreateFrom(source)) if !name.is_empty() => {
                 Action::CreateBranchFrom(name, source.clone())
             }
-            Some(BranchPrompt::Delete(branch)) => Action::DeleteBranch(branch.clone()),
             _ => return,
         };
         self.act(action);
     }
 
+    fn toggle_project_management(&mut self) {
+        self.managing_projects = !self.managing_projects;
+        self.managed_project = if self.managing_projects {
+            self.workspace
+                .selected
+                .as_ref()
+                .filter(|path| self.recent.contains(path))
+                .or_else(|| self.recent.first())
+                .cloned()
+        } else {
+            None
+        };
+    }
+
+    fn remove_managed_project(&mut self, index: usize) {
+        self.recent.remove(index);
+        self.managed_project = self
+            .recent
+            .get(index)
+            .or_else(|| self.recent.last())
+            .cloned();
+        if self.recent.is_empty() {
+            self.managing_projects = false;
+        }
+        self.save_projects();
+    }
+
     fn show_opener(&mut self) {
+        self.managing_projects = false;
+        self.managed_project = None;
         self.opening = true;
         self.workspace.notice.clear();
         self.path = TextEdit::new("");
     }
 
     fn refresh(&mut self) {
-        if self.tab == Tab::Home && !self.busy {
-            self.load_readme(true);
-        } else if self.tab == Tab::Diff(DiffMode::Compare) && self.comparison.compared {
-            self.compare_branches();
-        } else {
-            self.select_tab(self.tab);
+        if !self.busy {
+            self.load_tab(true);
         }
     }
 
-    fn tabs(&self) -> [(&'static str, Tab); 9] {
+    fn tabs(&self) -> [(&'static str, Tab); 8] {
         let diff = if self.selected_commit.is_some() {
             DiffMode::Commit
         } else if self
@@ -674,7 +839,6 @@ impl Desk {
             ("History", Tab::History),
             ("Branches", Tab::Branches),
             ("Stashes", Tab::Stashes),
-            ("Settings", Tab::Settings),
             ("GitHub", Tab::GitHub),
             ("Tags", Tab::Tags),
             ("Worktrees", Tab::Worktrees),
@@ -698,9 +862,13 @@ impl Desk {
             }
             return false;
         }
-        if pressed("escape")
-            && (self.integration.take().is_some() || self.recovery.take().is_some())
-        {
+        if self.confirmation.is_some() {
+            if pressed("escape") {
+                self.confirmation = None;
+            }
+            return true;
+        }
+        if pressed("escape") && self.integration.take().is_some() {
             return true;
         }
         if pressed("escape") && self.history_form.take().is_some() {
@@ -710,11 +878,7 @@ impl Desk {
             self.branch_prompt = None;
             return true;
         }
-        if pressed("escape")
-            && (self.tags.deleting.take().is_some()
-                || self.tags.publishing.take().is_some()
-                || self.worktrees.removing.take().is_some())
-        {
+        if pressed("escape") && self.tags.publishing.take().is_some() {
             self.tags.remote_picker = false;
             return true;
         }
@@ -732,7 +896,7 @@ impl Desk {
             .as_ref()
             .is_some_and(|data| data.bare);
         for ((_, tab), shortcut) in self.tabs().into_iter().zip([
-            "mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9",
+            "mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8",
         ]) {
             if !(bare && matches!(tab, Tab::Changes | Tab::Stashes)) && pressed(shortcut) {
                 self.select_tab(tab);
@@ -746,61 +910,132 @@ impl Desk {
         if self.busy {
             return;
         }
+        if self.tab != tab {
+            self.action_target = None;
+            self.branch_menu = None;
+        }
         self.history_form = None;
         self.integration = None;
-        self.recovery = None;
-        self.tags.deleting = None;
         self.tags.publishing = None;
         self.tags.remote_picker = false;
         self.tags.menu = None;
-        self.worktrees.removing = None;
         self.worktrees.picker = false;
         self.worktrees.start_picker = false;
         self.tab = tab;
         self.comparison.picker = None;
-        if tab == Tab::Home {
-            self.load_readme(false);
-        } else if tab == Tab::Files {
-            self.open_folder(self.folder.clone());
-        } else if tab == Tab::GitHub {
-            if self.github_thread.is_some() {
-                self.refresh_github_thread();
-            } else {
-                self.load_github(self.github_section);
+        self.load_tab(false);
+    }
+
+    fn load_tab(&mut self, force: bool) {
+        let Some(repo) = self.workspace.selected.clone() else {
+            return;
+        };
+        match self.tab {
+            Tab::Home => {
+                self.load_readme(force);
+                self.load_stats(&repo, force);
+                self.refresh_snapshot(repo, force);
             }
-        } else if tab == Tab::Settings {
-            self.settings(self.config.scope, None);
-        } else if !matches!(tab, Tab::Diff(_))
-            && let Some(repo) = self.workspace.selected.clone()
-        {
-            self.load_repo(repo, None);
-        }
-        if let Tab::Diff(mode) = tab
-            && let Some(repo) = self.workspace.selected.clone()
-        {
-            self.patch.clear();
-            match mode {
-                DiffMode::Compare => {
-                    self.comparison.compared = false;
-                    self.start("Reading branches…", move || {
+            Tab::Files => {
+                if force || !self.folder_loaded.is_some_and(|t| t.elapsed() < LOCAL_TTL) {
+                    if self.file_search.text.trim().is_empty() {
+                        self.open_folder(self.folder.clone());
+                    } else {
+                        self.search_files();
+                    }
+                }
+            }
+            Tab::GitHub => self.show_github(force),
+            Tab::Diff(DiffMode::Compare) if self.comparison.compared => {
+                self.load_comparison(force);
+            }
+            Tab::Diff(DiffMode::Compare) => {
+                if force
+                    || !self
+                        .comparison_loaded
+                        .is_some_and(|t| t.elapsed() < LOCAL_TTL)
+                {
+                    self.start("Reading branches...", move || {
                         Update::ComparisonBranches(git::comparison_branches(&repo))
                     });
                 }
-                DiffMode::Commit => {
-                    if let Some(commit) = &self.selected_commit {
-                        let id = commit.id.clone();
-                        self.start("Reading commit diff…", move || {
-                            Update::Diff(git::commit_diff(&repo, &id))
-                        });
-                    }
-                }
-                DiffMode::WorkingTree | DiffMode::Staged => {
-                    self.start("Reading diff…", move || {
-                        Update::Diff(git::diff(&repo, mode == DiffMode::Staged))
-                    });
+            }
+            Tab::Diff(DiffMode::Commit) => {
+                if let Some(commit) = &self.selected_commit {
+                    self.load_diff(DiffRequest::Commit(commit.id.clone()), force);
                 }
             }
+            Tab::Diff(mode) => {
+                self.load_diff(DiffRequest::WorkingTree(mode == DiffMode::Staged), force)
+            }
+            _ => {
+                if self.tab == Tab::Branches {
+                    self.load_branch_prs(&repo, force);
+                }
+                self.refresh_snapshot(repo, force);
+            }
         }
+    }
+
+    fn refresh_snapshot(&mut self, repo: PathBuf, force: bool) {
+        if force
+            || !self
+                .snapshots
+                .get(&repo)
+                .is_some_and(|data| data.fresh(LOCAL_TTL))
+        {
+            // An explicit refresh also retires reads of mutable working-tree data.
+            self.diffs
+                .retain(|key, _| matches!(key, DiffRequest::Commit(_)));
+            self.comparison_loaded = None;
+            self.load_repo(repo, None);
+        }
+    }
+
+    fn load_stats(&mut self, repo: &Path, force: bool) {
+        if !self
+            .workspace
+            .snapshot
+            .as_ref()
+            .is_some_and(|data| !data.remotes.is_empty())
+            || (!force
+                && self
+                    .stats_cache
+                    .get(repo)
+                    .is_some_and(|data| data.fresh(GITHUB_TTL)))
+            || self.stats_task.is_pending()
+        {
+            return;
+        }
+        let repo = repo.to_owned();
+        self.stats_task.request((), move |()| {
+            let result = github::stats(&repo);
+            (repo, result)
+        });
+    }
+
+    fn load_branch_prs(&mut self, repo: &Path, force: bool) {
+        if self.branch_pr_loading
+            || !self
+                .workspace
+                .snapshot
+                .as_ref()
+                .is_some_and(|data| !data.remotes.is_empty())
+            || (!force
+                && self
+                    .branch_pr_cache
+                    .get(repo)
+                    .is_some_and(|data| data.fresh(GITHUB_TTL)))
+        {
+            return;
+        }
+        self.branch_pr_error = false;
+        self.branch_pr_loading = true;
+        let repo = repo.to_owned();
+        self.branch_pr_task.request((), move |()| {
+            let result = github::branch_pull_requests(&repo);
+            (repo, result)
+        });
     }
 
     fn select_commit(&mut self, commit: git::Commit) {
@@ -811,16 +1046,40 @@ impl Desk {
     }
 
     fn compare_branches(&mut self) {
+        self.load_comparison(true);
+    }
+
+    fn load_comparison(&mut self, force: bool) {
         let [Some(base), Some(head)] = self.comparison.selected.clone() else {
             return;
         };
+        self.comparison.compared = true;
+        self.load_diff(DiffRequest::Compare(base, head), force);
+    }
+
+    fn load_diff(&mut self, request: DiffRequest, force: bool) {
         let Some(repo) = self.workspace.selected.clone() else {
             return;
         };
-        self.patch.clear();
-        self.comparison.compared = true;
-        self.start("Comparing branches…", move || {
-            Update::Diff(git::compare_branches(&repo, &base, &head))
+        if self.active_diff.as_ref() != Some(&request) {
+            self.active_diff = Some(request.clone());
+            self.patch = Arc::default();
+            self.diff_pages = 1;
+        }
+        if let Some(cached) = self.diffs.get(&request) {
+            self.patch = Arc::clone(&cached.value);
+            if !force && cached.fresh(LOCAL_TTL) {
+                return;
+            }
+        }
+        self.diffs.retain(|_, data| data.fresh(LOCAL_TTL));
+        self.start("Reading diff...", move || {
+            let result = match &request {
+                DiffRequest::WorkingTree(staged) => git::diff(&repo, *staged),
+                DiffRequest::Commit(id) => git::commit_diff(&repo, id),
+                DiffRequest::Compare(base, head) => git::compare_branches(&repo, base, head),
+            };
+            Update::Diff(request, result)
         });
     }
 
@@ -837,11 +1096,128 @@ impl Desk {
         self.tab = Tab::Changes;
     }
 
+    fn finish_open(&mut self, path: PathBuf, snapshot: Arc<Snapshot>) {
+        self.managing_projects = false;
+        self.managed_project = None;
+        self.swap_draft(Some(&path));
+        if self.workspace.selected.as_ref() != Some(&path) {
+            let lists = self.github_lists_by_repo.remove(&path).unwrap_or_default();
+            let previous = std::mem::replace(&mut self.github_lists, lists);
+            if let Some(previous_path) = self.workspace.selected.clone()
+                && previous
+                    .iter()
+                    .any(|list| list.loading || list.checked.is_some())
+            {
+                self.github_lists_by_repo.insert(previous_path, previous);
+            }
+            for list in &mut self.github_lists {
+                list.set_waker(&self.github_waker);
+            }
+        }
+        if !self.recent.contains(&path) {
+            self.recent.push(path.clone());
+            self.save_projects();
+        }
+        self.branch_pr_task.cancel();
+        self.branch_pr_loading = false;
+        self.branch_prs = self
+            .branch_pr_cache
+            .get(&path)
+            .and_then(|data| data.value.as_ref().ok())
+            .cloned()
+            .unwrap_or_default();
+        self.branch_pr_error = self
+            .branch_pr_cache
+            .get(&path)
+            .is_some_and(|data| data.value.is_err());
+        self.stats_task.cancel();
+        self.github_stats = self
+            .stats_cache
+            .get(&path)
+            .and_then(|data| data.value.as_ref().ok())
+            .cloned();
+        self.diffs.clear();
+        self.active_diff = None;
+        self.patch = Arc::default();
+        self.readme_loaded = None;
+        self.folder_loaded = None;
+        self.comparison_loaded = None;
+        self.readme.reset();
+        self.folder = PathBuf::new();
+        self.file_search = TextEdit::new("");
+        self.files.clear();
+        self.selected_file = None;
+        self.file_lines.clear();
+        self.workspace = Workspace {
+            selected: Some(path.clone()),
+            snapshot: Some(snapshot),
+            notice: String::new(),
+        };
+        self.opening = false;
+        self.selected_changes = Default::default();
+        self.commit_options = CommitOptions::default();
+        self.tags = TagForm::default();
+        self.worktrees = WorktreeForm::default();
+        self.stash = StashForm::default();
+        self.branch_name = TextEdit::new("");
+        self.action_target = None;
+        self.branch_menu = None;
+        self.branch_prompt = None;
+        self.remote_menu = false;
+        self.github_section = github::Section::default();
+        self.github_thread = None;
+        self.last_github_thread = None;
+        self.comparison = BranchComparison::default();
+        self.history_form = None;
+        self.integration = None;
+        self.selected_commit = None;
+        self.tab = Tab::Home;
+        self.load_readme(false);
+        self.load_stats(&path, false);
+    }
+
     fn poll(&mut self) -> bool {
+        let mut github_changed = false;
+        for list in &mut self.github_lists {
+            github_changed |= list.poll();
+        }
+        for thread in self
+            .github_thread
+            .iter_mut()
+            .chain(self.last_github_thread.iter_mut())
+        {
+            github_changed |= thread.conversation.poll();
+            if thread.patch.poll() {
+                thread.diff_pages = 1;
+                github_changed = true;
+            }
+        }
+        let branch_pr_changed = if let Some((path, result)) = self.branch_pr_task.take() {
+            if self.workspace.selected.as_ref() == Some(&path) {
+                self.branch_pr_loading = false;
+                self.branch_pr_error = result.is_err();
+                if let Ok(entries) = &result {
+                    self.branch_prs = entries.clone();
+                }
+                self.branch_pr_cache.insert(path, Cached::new(result));
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let readme_was_loading = self.readme.loading;
         let readme_changed = self.readme.poll();
+        if readme_was_loading && !self.readme.loading {
+            self.readme_loaded = Some(Instant::now());
+        }
         let stats_changed = if let Some((path, result)) = self.stats_task.take() {
             if self.workspace.selected.as_ref() == Some(&path) {
-                self.github_stats = result.ok();
+                if let Ok(stats) = &result {
+                    self.github_stats = Some(stats.clone());
+                }
+                self.stats_cache.insert(path, Cached::new(result));
                 true
             } else {
                 false
@@ -850,57 +1226,16 @@ impl Desk {
             false
         };
         let Some(update) = self.task.take() else {
-            return stats_changed || readme_changed;
+            return stats_changed || readme_changed || branch_pr_changed || github_changed;
         };
         self.busy = false;
         match update {
             Update::Opened(result) => match result {
                 Ok((path, snapshot)) => {
-                    self.swap_draft(Some(&path));
-                    if !self.recent.contains(&path) {
-                        self.recent.push(path.clone());
-                        self.save_projects();
-                    }
-                    self.github_stats = None;
-                    self.stats_task.cancel();
-                    if !snapshot.remotes.is_empty() {
-                        let repo = path.clone();
-                        self.stats_task.request((), move |()| {
-                            let stats = github::stats(&repo);
-                            (repo, stats)
-                        });
-                    }
-                    self.readme.reset();
-                    self.folder = PathBuf::new();
-                    self.file_search = TextEdit::new("");
-                    self.files.clear();
-                    self.selected_file = None;
-                    self.file_lines.clear();
-                    self.workspace = Workspace {
-                        selected: Some(path),
-                        snapshot: Some(snapshot),
-                        notice: String::new(),
-                    };
-                    self.opening = false;
-                    self.selected_changes = Default::default();
-                    self.commit_options = CommitOptions::default();
-                    self.config = ConfigForm::default();
-                    self.tags = TagForm::default();
-                    self.worktrees = WorktreeForm::default();
-                    self.stash = StashForm::default();
-                    self.branch_name = TextEdit::new("");
-                    self.branch_menu = None;
-                    self.branch_prompt = None;
-                    self.github_section = github::Section::default();
-                    self.github_entries.clear();
-                    self.github_thread = None;
-                    self.comparison = BranchComparison::default();
-                    self.history_form = None;
-                    self.integration = None;
-                    self.recovery = None;
-                    self.selected_commit = None;
-                    self.tab = Tab::Home;
-                    self.load_readme(false);
+                    let snapshot = Arc::new(snapshot);
+                    self.snapshots
+                        .insert(path.clone(), Cached::new(Arc::clone(&snapshot)));
+                    self.finish_open(path, snapshot);
                 }
                 Err(e) => {
                     self.opening = true;
@@ -912,6 +1247,7 @@ impl Desk {
                     self.tab = Tab::Files;
                     self.folder = preview.folder;
                     self.file_search = TextEdit::new("");
+                    self.folder_loaded = Some(Instant::now());
                     self.files = preview.entries;
                     (self.selected_file, self.file_lines) = preview
                         .file
@@ -922,6 +1258,7 @@ impl Desk {
             },
             Update::Folder(result) => match result {
                 Ok(entries) => {
+                    self.folder_loaded = Some(Instant::now());
                     self.files = entries;
                     self.workspace.notice.clear();
                 }
@@ -935,67 +1272,19 @@ impl Desk {
                 }
                 Err(error) => self.workspace.notice = error,
             },
-            Update::Settings(entries, result) => {
-                self.workspace.notice = result.err().unwrap_or_default();
-                match entries {
-                    Ok(entries) => self.config.entries = entries,
-                    Err(err) => {
-                        self.config.entries.clear();
-                        if self.workspace.notice.is_empty() {
-                            self.workspace.notice = err;
-                        }
+            Update::GitHubComment(result) => match result {
+                Ok(()) => {
+                    if let Some(thread) = &mut self.github_thread {
+                        thread.draft = TextEdit::new("");
+                        // A load started before posting can contain an older conversation.
+                        thread.conversation.task.cancel();
+                        thread.conversation.loading = false;
+                        self.show_github(true);
                     }
+                    self.workspace.notice = "Comment posted.".into();
                 }
-            }
-            Update::GitHub(result) => {
-                self.workspace.notice.clear();
-                self.github_entries = result.unwrap_or_else(|error| {
-                    self.workspace.notice = error;
-                    Vec::new()
-                });
-            }
-            Update::GitHubConversation(result) => {
-                if let Some(thread) = &mut self.github_thread {
-                    match result {
-                        Ok(conversation) => {
-                            thread.conversation = Some(conversation);
-                            self.workspace.notice.clear();
-                        }
-                        Err(error) => self.workspace.notice = error,
-                    }
-                }
-            }
-            Update::GitHubComment(result) => {
-                if let Some(thread) = &mut self.github_thread {
-                    match result {
-                        Ok(conversation) => {
-                            thread.draft = TextEdit::new("");
-                            self.workspace.notice = match conversation {
-                                Ok(conversation) => {
-                                    thread.conversation = Some(conversation);
-                                    "Comment posted.".into()
-                                }
-                                Err(error) => format!(
-                                    "Comment posted. Could not refresh the conversation. {error}"
-                                ),
-                            };
-                        }
-                        Err(error) => self.workspace.notice = error,
-                    }
-                }
-            }
-            Update::GitHubDiff(result) => {
-                if let Some(thread) = &mut self.github_thread {
-                    match result {
-                        Ok(patch) => {
-                            thread.patch = Some(patch);
-                            thread.diff_pages = 1;
-                            self.workspace.notice.clear();
-                        }
-                        Err(error) => self.workspace.notice = error,
-                    }
-                }
-            }
+                Err(error) => self.workspace.notice = error,
+            },
             Update::Repository {
                 path,
                 snapshot,
@@ -1003,7 +1292,7 @@ impl Desk {
                 completed,
             } => {
                 self.swap_draft(Some(&path));
-                self.workspace.selected = Some(path);
+                self.workspace.selected = Some(path.clone());
                 if matches!(completed, Some(Action::Commit(..))) {
                     self.draft = TextEdit::new("");
                     self.commit_options = CommitOptions::default();
@@ -1014,37 +1303,32 @@ impl Desk {
                 if matches!(completed, Some(Action::AddWorktree { .. })) {
                     self.worktrees = WorktreeForm::default();
                 }
-                if matches!(completed, Some(Action::RemoveWorktree(_))) {
-                    self.worktrees.removing = None;
-                }
                 if matches!(completed, Some(Action::CreateBranch(..))) {
                     self.branch_name = TextEdit::new("");
                 }
                 match &completed {
                     Some(Action::CreateTag { .. }) => self.tags = TagForm::default(),
-                    Some(Action::DeleteTag(_)) => self.tags.deleting = None,
                     Some(Action::PushTag(..)) => self.tags.publishing = None,
                     _ => {}
                 }
                 if matches!(
                     completed,
-                    Some(
-                        Action::RenameBranch(..)
-                            | Action::CreateBranchFrom(..)
-                            | Action::DeleteBranch(..)
-                    )
+                    Some(Action::RenameBranch(..) | Action::CreateBranchFrom(..))
                 ) {
                     self.branch_prompt = None;
                 }
                 if matches!(completed, Some(Action::Integrate(_))) {
                     self.integration = None;
                 }
-                self.recovery = None;
                 self.workspace.notice = outcome.unwrap_or_else(|e| e);
                 self.workspace.snapshot = snapshot
+                    .map(Arc::new)
                     .map_err(|e| self.workspace.notice.push_str(&format!(" {e}")))
                     .ok();
+                self.snapshots.remove(&path);
                 if let Some(snapshot) = &self.workspace.snapshot {
+                    self.snapshots
+                        .insert(path, Cached::new(Arc::clone(snapshot)));
                     if snapshot.operation.is_some()
                         && (self.integration.take().is_some() || self.history_form.is_some())
                     {
@@ -1089,10 +1373,14 @@ impl Desk {
                 }
                 Err(error) => self.workspace.notice = error,
             },
-            Update::Diff(result) => match result {
+            Update::Diff(request, result) => match result {
                 Ok(patch) => {
-                    self.patch = patch;
-                    self.diff_pages = 1;
+                    let patch: Arc<str> = patch.into();
+                    if self.patch != patch {
+                        self.diff_pages = 1;
+                    }
+                    self.patch = Arc::clone(&patch);
+                    self.diffs.insert(request, Cached::new(patch));
                     self.workspace.notice.clear();
                 }
                 Err(error) => self.workspace.notice = error,
@@ -1108,6 +1396,7 @@ impl Desk {
                         *choice = None;
                     }
                 }
+                self.comparison_loaded = Some(Instant::now());
                 self.comparison.branches = branches;
             }
         }
@@ -1124,6 +1413,11 @@ fn main() {
         setup: Some(|s: &mut Desk, waker| {
             s.task.set_waker(waker.clone());
             s.stats_task.set_waker(waker.clone());
+            s.branch_pr_task.set_waker(waker.clone());
+            s.github_waker = waker.clone();
+            for list in &mut s.github_lists {
+                list.set_waker(&waker);
+            }
             s.readme.set_waker(waker);
         }),
         poll: Some(|s: &mut Desk, _, _| s.poll()),

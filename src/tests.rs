@@ -319,6 +319,8 @@ fn stashes_restore_working_tree_and_index_and_only_pop_removes_the_entry() {
     );
     assert!(rt.state.stash.message.text.is_empty());
 
+    assert!(rt.find("apply-stash@{0}").is_none());
+    click(&mut rt, "stash-row-stash@{0}");
     click(&mut rt, "apply-stash@{0}");
     assert_eq!(fixture_git(repo, &["show", ":tracked.txt"]), "staged");
     assert_eq!(
@@ -332,6 +334,7 @@ fn stashes_restore_working_tree_and_index_and_only_pop_removes_the_entry() {
     );
 
     click(&mut rt, "pop-stash@{0}");
+    click(&mut rt, "execute-git-action");
     assert_eq!(
         rt.state.workspace.snapshot.as_ref().unwrap().stashes.len(),
         1
@@ -349,6 +352,7 @@ fn stashes_restore_working_tree_and_index_and_only_pop_removes_the_entry() {
     fs::remove_file(repo.join("untracked.txt")).unwrap();
     click(&mut rt, "refresh");
     click(&mut rt, "pop-stash@{0}");
+    click(&mut rt, "execute-git-action");
     assert_eq!(fixture_git(repo, &["show", ":tracked.txt"]), "staged");
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).unwrap(),
@@ -404,10 +408,12 @@ fn commit_menu_supports_sign_off_empty_commits_and_amending() {
 
     fs::write(repo.join("added.txt"), "amended contents").unwrap();
     click(&mut rt, "refresh");
-    click(&mut rt, "Stage-added.txt");
+    click(&mut rt, "select-Stage-added.txt");
+    click(&mut rt, "Stage-selected");
     click(&mut rt, "commit-options-trigger");
     click(&mut rt, "commit-options-item3");
     click(&mut rt, "commit");
+    click(&mut rt, "execute-git-action");
     assert_eq!(fixture_git(repo, &["rev-list", "--count", "HEAD"]), "1");
     assert_eq!(fixture_git(repo, &["log", "-1", "--format=%B"]), message);
     assert_eq!(
@@ -494,6 +500,10 @@ fn stages_and_unstages_only_selected_files_before_the_first_commit() {
     rt.poll = Some(|s, _, _| s.poll());
     settle(&mut rt);
     click(&mut rt, "tab-Changes");
+    let (_, row_y) = rt.find("select-Stage-- first.txt").unwrap();
+    let (_, action_y) = rt.find("Stage-selected").unwrap();
+    let (_, refresh_y) = rt.find("refresh").unwrap();
+    assert!(row_y < action_y && action_y < refresh_y && refresh_y < MIN_WINDOW_SIZE.1);
     click(&mut rt, "select-Stage-- first.txt");
     click(&mut rt, "select-Stage-second [2].txt");
     click(&mut rt, "Stage-selected");
@@ -548,11 +558,14 @@ fn staging_commit_and_drafts_follow_the_selected_repository() {
     click(&mut rt, "tab-Changes");
     assert_eq!(rt.state.workspace.selected.as_ref(), Some(&b));
     assert!(rt.state.draft.text.is_empty());
-    click(&mut rt, "Stage--note [1].txt");
+    click(&mut rt, "select-Stage--note [1].txt");
+    click(&mut rt, "Stage-selected");
     assert!(git::snapshot(&b).unwrap().changes[0].staged());
-    click(&mut rt, "Unstage--note [1].txt");
+    click(&mut rt, "select-Unstage--note [1].txt");
+    click(&mut rt, "Unstage-selected");
     assert!(!git::snapshot(&b).unwrap().changes[0].staged());
-    click(&mut rt, "Stage--note [1].txt");
+    click(&mut rt, "select-Stage--note [1].txt");
+    click(&mut rt, "Stage-selected");
     click(&mut rt, "commit-message");
     rt.paste("Commit from Gitdesk");
     settle(&mut rt);
@@ -569,6 +582,18 @@ fn staging_commit_and_drafts_follow_the_selected_repository() {
     assert_eq!(rt.state.draft.text, "First draft");
     assert!(fixture_git(&a, &["diff", "--cached", "--name-only"]).is_empty());
     assert!(!git::snapshot(&a).unwrap().has_head);
+
+    click(&mut rt, "manage-projects");
+    click(&mut rt, "project-1");
+    assert_eq!(rt.state.managed_project.as_ref(), Some(&b));
+    assert_eq!(rt.state.workspace.selected.as_ref(), Some(&a));
+    click(&mut rt, "move-project-up");
+    assert_eq!(rt.state.recent, [b.clone(), a.clone()]);
+    click(&mut rt, "remove-project");
+    assert_eq!(rt.state.recent, [a]);
+    assert!(b.join(".git").exists());
+    click(&mut rt, "manage-projects");
+    assert!(!rt.state.managing_projects);
 }
 
 #[test]
@@ -676,12 +701,12 @@ fn compares_local_and_remote_branch_tips_without_switching_branches() {
 }
 
 #[test]
-fn settings_use_the_open_repository() {
+fn local_navigation_reuses_a_snapshot_until_expiration_or_refresh() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repository with spaces");
-    init(&repo);
+    let repo = tmp.path();
+    init(repo);
     let mut rt = Runtime::new(
-        Desk::new(Some(repo.clone())),
+        Desk::new(Some(repo.to_owned())),
         view::view,
         MIN_WINDOW_SIZE,
         Env {
@@ -691,25 +716,58 @@ fn settings_use_the_open_repository() {
     );
     rt.poll = Some(|s, _, _| s.poll());
     settle(&mut rt);
-    click(&mut rt, "tab-Settings");
-    click(&mut rt, "config-key");
-    rt.paste("alias.make-topic");
+    let original = rt.state.workspace.snapshot.clone().unwrap();
+    fs::write(repo.join("new.txt"), "first").unwrap();
+
+    rt.update(|s, _| {
+        s.snapshots.values_mut().next().unwrap().loaded = Instant::now();
+        s.select_tab(Tab::Changes);
+        s.select_tab(Tab::History);
+    });
+    assert!(!rt.state.busy);
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        rt.state.workspace.snapshot.as_ref().unwrap(),
+    ));
+
+    rt.update(|s, _| {
+        s.snapshots.values_mut().next().unwrap().loaded = Instant::now() - super::LOCAL_TTL;
+        s.select_tab(Tab::Changes);
+    });
     settle(&mut rt);
-    click(&mut rt, "config-value");
-    rt.paste("branch");
-    settle(&mut rt);
-    click(&mut rt, "config-Save");
     assert_eq!(
-        fixture_git(&repo, &["config", "--local", "alias.make-topic"]),
-        "branch"
+        rt.state.workspace.snapshot.as_ref().unwrap().changes.len(),
+        1
     );
-    assert!(
-        rt.state
-            .config
-            .entries
-            .iter()
-            .any(|(k, v)| k == "alias.make-topic" && v == "branch")
+
+    fs::write(repo.join("second.txt"), "second").unwrap();
+    click(&mut rt, "refresh");
+    assert_eq!(
+        rt.state.workspace.snapshot.as_ref().unwrap().changes.len(),
+        2
     );
+}
+
+#[test]
+fn github_read_uses_fresh_results_and_keeps_them_when_refresh_fails() {
+    let mut read = super::GitHubRead {
+        data: Some("cached"),
+        checked: Some(Instant::now()),
+        ..Default::default()
+    };
+    read.load(false, || Ok("unexpected"));
+    assert!(!read.loading);
+
+    read.load(true, || Err("GitHub is unavailable".into()));
+    assert!(read.loading);
+    assert_eq!(read.data, Some("cached"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read.poll() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(read.data, Some("cached"));
+    assert_eq!(read.error.as_deref(), Some("GitHub is unavailable"));
 }
 
 #[test]
@@ -729,7 +787,7 @@ fn github_renders_pull_requests_and_workflow_status() {
     .unwrap();
     assert_eq!(runs[0].title, "Build desktop app");
     assert_eq!(runs[0].status().as_deref(), Some("success"));
-    desk.github_entries = pull_requests;
+    desk.github_lists[github::Section::PullRequests as usize].data = Some(pull_requests);
 
     let mut rt = Runtime::new(
         desk,
@@ -755,10 +813,10 @@ fn github_keeps_the_comment_draft_when_inspecting_changed_files() {
     let mut desk = Desk::new(None);
     desk.opening = false;
     desk.tab = Tab::GitHub;
-    desk.github_entries = github::parse(
+    desk.github_lists[github::Section::PullRequests as usize].data = github::parse(
         br#"[{"number":42,"title":"Add a feature","url":"https://github.com/example/repo/pull/42"}]"#,
     )
-    .unwrap();
+    .ok();
     let mut rt = Runtime::new(
         desk,
         view::view,
@@ -772,10 +830,10 @@ fn github_keeps_the_comment_draft_when_inspecting_changed_files() {
     click(&mut rt, "github-details-42");
     rt.update(|s, _| {
         let thread = s.github_thread.as_mut().unwrap();
-        thread.conversation = Some(serde_json::from_str(
+        thread.conversation.data = Some(serde_json::from_str(
             r#"{"author":{"login":"octocat"},"body":"Description","comments":[{"author":null,"body":"A comment"}]}"#,
         ).unwrap());
-        thread.patch = Some(
+        thread.patch.data = Some(
             "diff --git a/file.txt b/file.txt\n@@ -1 +1 @@\n-before\n+after\n".into(),
         );
     });
@@ -796,6 +854,8 @@ fn github_keeps_the_comment_draft_when_inspecting_changed_files() {
     assert!(rt.find("Files changed").is_none());
     assert!(rt.find("github-comment-body").is_some());
     click(&mut rt, "github-back");
+    rt.update(|s, _| s.github_section = github::Section::PullRequests);
+    settle(&mut rt);
     assert!(rt.find("github-details-42").is_some());
 }
 
@@ -1048,18 +1108,27 @@ fn branch_preview_and_conflict_recovery_through_the_ui() {
     rt.poll = Some(|s, _, _| s.poll());
     settle(&mut rt);
     click(&mut rt, "tab-Branches");
+    assert!(rt.find("branch-actions-refs/heads/topic").is_none());
+    click(&mut rt, "branch-row-refs/heads/topic");
     click(&mut rt, "branch-actions-refs/heads/topic");
     click(&mut rt, "branch-menu-refs/heads/topic-item1");
     let plan = rt.state.integration.as_ref().unwrap().clone();
     assert_eq!((plan.ours, plan.theirs), (1, 1));
     click(&mut rt, "confirm-integration");
+    assert!(rt.state.confirmation.is_some());
+    assert!(git::snapshot(repo).unwrap().operation.is_none());
+    click(&mut rt, "cancel-git-action");
+    assert!(rt.state.confirmation.is_none());
+    assert!(git::snapshot(repo).unwrap().operation.is_none());
+    click(&mut rt, "confirm-integration");
+    click(&mut rt, "execute-git-action");
     assert!(rt.state.tab == Tab::Changes);
     assert_eq!(
         rt.state.workspace.snapshot.as_ref().unwrap().operation,
         Some(git::Operation::Merge)
     );
     click(&mut rt, "Abort");
-    click(&mut rt, "confirm-recovery");
+    click(&mut rt, "execute-git-action");
     assert_eq!(fixture_git(repo, &["rev-parse", "HEAD"]), main);
     assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "main");
     for recovery in [git::Recovery::Abort, git::Recovery::Skip] {
@@ -1083,8 +1152,10 @@ fn branch_preview_and_conflict_recovery_through_the_ui() {
     assert!(Action::Integrate(plan).apply(repo).is_err());
     fs::write(repo.join("file"), "resolved").unwrap();
     click(&mut rt, "refresh");
-    click(&mut rt, "Stage-file");
+    click(&mut rt, "select-Stage-file");
+    click(&mut rt, "Stage-selected");
     click(&mut rt, "continue-operation");
+    click(&mut rt, "execute-git-action");
     assert_eq!(
         rt.state.workspace.snapshot.as_ref().unwrap().operation,
         None
@@ -1126,9 +1197,11 @@ fn publishes_only_the_reviewed_tag_and_opens_its_history_actions() {
     click(&mut rt, "tag-message");
     rt.paste("Ready");
     click(&mut rt, "create-tag");
+    click(&mut rt, "tag-row-release");
     click(&mut rt, "tag-actions-release");
     click(&mut rt, "tag-menu-release-item1");
     click(&mut rt, "confirm-push-tag");
+    click(&mut rt, "execute-git-action");
     assert_eq!(fixture_git(&remote, &["tag", "--list"]), "release");
     assert_eq!(fixture_git(&remote, &["cat-file", "-t", "release"]), "tag");
     click(&mut rt, "tag-actions-release");
@@ -1138,6 +1211,7 @@ fn publishes_only_the_reviewed_tag_and_opens_its_history_actions() {
     click(&mut rt, "history-actions-item2");
     assert!(rt.state.history_form.is_some());
     click(&mut rt, "confirm-history-action");
+    click(&mut rt, "execute-git-action");
     assert!(rt.state.history_form.is_none());
 }
 

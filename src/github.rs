@@ -185,6 +185,32 @@ pub fn list(repo: &Path, section: Section) -> Result<Vec<Entry>> {
     )?)
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub url: String,
+    pub head_ref_name: String,
+    pub is_cross_repository: bool,
+    pub is_draft: bool,
+}
+
+pub fn branch_pull_requests(repo: &Path) -> Result<Vec<BranchPullRequest>> {
+    let output = read(
+        repo,
+        &[
+            "pr",
+            "list",
+            "--limit",
+            "100",
+            "--json",
+            "number,url,headRefName,isCrossRepository,isDraft",
+        ],
+    )?;
+    serde_json::from_slice(&output)
+        .map_err(|error| format!("Could not read pull requests. {error}"))
+}
+
 pub fn conversation(repo: &Path, section: Section, url: &str) -> Result<Conversation> {
     let (group, _) = section.query();
     let output = read(
@@ -222,7 +248,7 @@ pub fn parse(output: &[u8]) -> Result<Vec<Entry>> {
         .map_err(|error| format!("Could not read GitHub results. {error}"))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub name_with_owner: String,

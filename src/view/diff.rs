@@ -222,12 +222,13 @@ fn file_view(file: File<'_>) -> El {
     body
 }
 
-pub(super) fn view(s: &Desk, k: &Kit, empty: &str) -> El {
+pub(super) fn view(s: &Desk, k: &Kit, empty: &str, actions: &mut Vec<El>) -> El {
     contents(
         if s.busy { "" } else { &s.patch },
         s.diff_pages,
         k,
         empty,
+        actions,
         |s| s.diff_pages += 1,
     )
 }
@@ -237,6 +238,7 @@ pub(super) fn contents(
     pages: usize,
     k: &Kit,
     empty: &str,
+    actions: &mut Vec<El>,
     show_more: impl Fn(&mut Desk) + 'static,
 ) -> El {
     let mut content = col().gap(8.0);
@@ -248,7 +250,14 @@ pub(super) fn contents(
         content = content.child(file_view(file));
     }
     if lines.next().is_some() {
-        content = content.child(button("Show more").on_press(show_more).build(k));
+        actions.push(
+            super::action_row().justify_end().child(
+                button("Show more")
+                    .on_press(show_more)
+                    .build(k)
+                    .key("diff-show-more"),
+            ),
+        );
     }
     scroll_list(content)
 }

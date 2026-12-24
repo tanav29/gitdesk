@@ -14,7 +14,13 @@ impl Desk {
     }
 }
 
-pub(super) fn preview(s: &Desk, data: &Snapshot, plan: &Integration, k: &Kit) -> El {
+pub(super) fn preview(
+    s: &Desk,
+    data: &Snapshot,
+    plan: &Integration,
+    k: &Kit,
+    actions: &mut Vec<El>,
+) -> El {
     use IntegrationMode::*;
     let source = plan
         .source
@@ -90,30 +96,36 @@ pub(super) fn preview(s: &Desk, data: &Snapshot, plan: &Integration, k: &Kit) ->
         || plan.checkout != data.checkout
         || data.operation.is_some()
         || (plan.mode == FastForward && plan.ours > 0 && plan.theirs > 0);
-    scroll_list(
-        body.child(
-            row()
-                .gap(8.0)
-                .child(
-                    command(
-                        k,
-                        plan.mode.label(),
-                        Action::Integrate(plan.clone()),
-                        disabled,
-                    )
+    actions.push(
+        action_row()
+            .justify_end()
+            .child(
+                button("Cancel")
+                    .disabled(s.busy)
+                    .on_press(|s: &mut Desk| s.integration = None)
+                    .build(k),
+            )
+            .child(
+                action_button(plan.mode.label())
+                    .disabled(disabled)
+                    .on_press({
+                        let plan = plan.clone();
+                        move |s: &mut Desk| s.act(Action::Integrate(plan.clone()))
+                    })
+                    .build(k)
                     .key("confirm-integration"),
-                )
-                .child(
-                    button("Cancel")
-                        .disabled(s.busy)
-                        .on_press(|s: &mut Desk| s.integration = None)
-                        .build(k),
-                ),
-        ),
-    )
+            ),
+    );
+    scroll_list(body)
 }
 
-pub(super) fn recovery(s: &Desk, data: &Snapshot, op: Operation, k: &Kit) -> El {
+pub(super) fn recovery(
+    s: &Desk,
+    data: &Snapshot,
+    op: Operation,
+    k: &Kit,
+    actions: &mut Vec<El>,
+) -> El {
     let conflicts = data.changes.iter().filter(|c| c.conflict()).count();
     let mut pane = col()
         .gap(5.0)
@@ -128,40 +140,15 @@ pub(super) fn recovery(s: &Desk, data: &Snapshot, op: Operation, k: &Kit) -> El 
             INK,
         ));
     if s.tab != Tab::Changes {
-        return pane.child(
-            button("Review in Changes")
-                .disabled(s.busy)
-                .on_press(|s: &mut Desk| s.select_tab(Tab::Changes))
-                .build(k),
+        actions.push(
+            action_row().justify_end().child(
+                button("Review in Changes")
+                    .disabled(s.busy)
+                    .on_press(|s: &mut Desk| s.select_tab(Tab::Changes))
+                    .build(k),
+            ),
         );
-    }
-    if let Some((expected, recovery)) = s.recovery
-        && op == expected
-    {
-        let message = if recovery == Recovery::Abort {
-            format!(
-                "Abort this {} and discard its in-progress resolution?",
-                op.command()
-            )
-        } else {
-            "Discard this commit’s changes and advance to the next step?".to_owned()
-        };
-        return pane
-            .child(label(message, 13.0, 500.0, INK).wrap_anywhere())
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(
-                        command(k, recovery.label(), Action::Recover(op, recovery), s.busy)
-                            .key("confirm-recovery"),
-                    )
-                    .child(
-                        button("Cancel")
-                            .disabled(s.busy)
-                            .on_press(|s: &mut Desk| s.recovery = None)
-                            .build(k),
-                    ),
-            );
+        return pane;
     }
     let message = if conflicts == 0 {
         "Review your staged changes, then continue.".to_owned()
@@ -169,15 +156,7 @@ pub(super) fn recovery(s: &Desk, data: &Snapshot, op: Operation, k: &Kit) -> El 
         format!("{conflicts} conflicted paths. Edit the files, then stage each resolution below.")
     };
     pane = pane.child(label(message, 13.0, 400.0, MUTED).wrap_anywhere());
-    let mut controls = row().gap(6.0).child(
-        command(
-            k,
-            "Continue",
-            Action::Recover(op, Recovery::Continue),
-            s.busy || conflicts > 0,
-        )
-        .key("continue-operation"),
-    );
+    let mut controls = action_row().justify_end();
     for recovery in [Recovery::Skip, Recovery::Abort] {
         if recovery == Recovery::Skip && op == Operation::Merge {
             continue;
@@ -186,10 +165,19 @@ pub(super) fn recovery(s: &Desk, data: &Snapshot, op: Operation, k: &Kit) -> El 
             button(recovery.label())
                 .variant(ButtonVariant::Ghost)
                 .disabled(s.busy)
-                .on_press(move |s: &mut Desk| s.recovery = Some((op, recovery)))
+                .on_press(move |s: &mut Desk| s.act(Action::Recover(op, recovery)))
                 .build(k)
                 .key(recovery.label()),
         );
     }
-    pane.child(controls)
+    actions.push(
+        controls.child(
+            action_button("Continue")
+                .disabled(s.busy || conflicts > 0)
+                .on_press(move |s: &mut Desk| s.act(Action::Recover(op, Recovery::Continue)))
+                .build(k)
+                .key("continue-operation"),
+        ),
+    );
+    pane
 }

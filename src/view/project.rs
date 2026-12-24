@@ -1,6 +1,6 @@
 use super::{
-    ACCENT, Desk, INK, MUTED, PAGE, RAIL, RULE, button, color, divider, glyph, icons, label,
-    rail_item, scroll_list,
+    ACCENT, Desk, INK, MUTED, PAGE, RAIL, RULE, action_row, button, color, divider, glyph, icons,
+    label, rail_item, scroll_list,
 };
 use crate::git::Snapshot;
 use crate::readme::{Document, RemoteImages, SCROLL_KEY};
@@ -9,7 +9,7 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle, TextInput, glyphs,
 };
 
-pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
+pub fn home(s: &Desk, data: &Snapshot, k: &Kit, actions: &mut Vec<El>) -> El {
     let changes = data.changes.len();
     let (status_icon, status, status_color) = if data.bare {
         (&glyphs::FOLDER, "Bare repository".into(), MUTED)
@@ -76,7 +76,7 @@ pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
             .pb(8.0)
             .gap(10.0)
             .child(summary)
-            .child(readme_panel(s, k)),
+            .child(readme_panel(s, k, actions)),
     )
     .key(SCROLL_KEY)
 }
@@ -94,7 +94,7 @@ fn status_item(glyph: &'static Icon, value: String, ink: &str) -> El {
         .child(label(value, 12.0, 550.0, ink))
 }
 
-fn readme_panel(s: &Desk, k: &Kit) -> El {
+fn readme_panel(s: &Desk, k: &Kit, actions: &mut Vec<El>) -> El {
     let readme = &s.readme;
     let doc = readme.document.as_ref().ok().and_then(Option::as_ref);
     let title = doc.and_then(|doc| doc.path.file_name()).map_or_else(
@@ -123,20 +123,23 @@ fn readme_panel(s: &Desk, k: &Kit) -> El {
         .child(glyph(&glyphs::FILE_TEXT, MUTED))
         .child(file_label);
     if let Some(doc) = doc {
+        let mut controls = action_row().justify_end();
         if doc
             .markdown
             .as_ref()
             .is_some_and(|md| md.remote_images().next().is_some())
         {
             header = match readme.remote {
-                RemoteImages::Available => header.child(
-                    readme_button("Load remote images", &glyphs::FILE_IMAGE)
-                        .disabled(readme.loading)
-                        .on_press(|s: &mut Desk| s.readme.load_remote())
-                        .build(k)
-                        .px(7.0)
-                        .key("load-readme-images"),
-                ),
+                RemoteImages::Available => {
+                    controls = controls.child(
+                        readme_button("Load remote images", &glyphs::FILE_IMAGE)
+                            .disabled(readme.loading || s.busy)
+                            .on_press(|s: &mut Desk| s.readme.load_remote())
+                            .build(k)
+                            .key("load-readme-images"),
+                    );
+                    header
+                }
                 RemoteImages::Loading => header.child(status_item(
                     &glyphs::FILE_IMAGE,
                     "Loading images…".into(),
@@ -164,14 +167,14 @@ fn readme_panel(s: &Desk, k: &Kit) -> El {
             };
         }
         let file = doc.path.clone();
-        header = header.child(
-            readme_button("View source", &glyphs::FILE_CODE)
-                .disabled(s.busy)
-                .on_press(move |s: &mut Desk| s.open_readme_file(file.clone()))
-                .build(k)
-                .px(8.0)
-                .border(1.0, color(RULE))
-                .key("readme-source"),
+        actions.push(
+            controls.child(
+                readme_button("View source", &glyphs::FILE_CODE)
+                    .disabled(s.busy)
+                    .on_press(move |s: &mut Desk| s.open_readme_file(file.clone()))
+                    .build(k)
+                    .key("readme-source"),
+            ),
         );
     }
     let body = match &readme.document {
@@ -308,27 +311,37 @@ fn render_readme(s: &Desk, doc: &std::sync::Arc<Document>, k: &Kit) -> El {
         )
 }
 
-pub fn files(s: &Desk, k: &Kit) -> El {
-    let mut tree = col().w(185.0).min_h(0.0).gap(4.0).child(
-        TextInput::new(&s.file_search)
-            .height(29.0)
-            .width(None)
-            .label("Search files")
-            .placeholder("Search files")
-            .leading_icon(&glyphs::SEARCH)
-            .on_edit(|s: &mut Desk| &mut s.file_search)
-            .on_submit(|s: &mut Desk, _| s.search_files())
-            .disabled(s.busy)
-            .build(k)
-            .help("Press Enter to search"),
-    );
+pub fn files(s: &Desk, k: &Kit, actions: &mut Vec<El>) -> El {
+    let mut tree = col().w(185.0).min_h(0.0).gap(4.0);
+    let mut controls = action_row()
+        .child(
+            TextInput::new(&s.file_search)
+                .height(29.0)
+                .width(None)
+                .label("Search files")
+                .placeholder("Search files")
+                .leading_icon(&glyphs::SEARCH)
+                .on_edit(|s: &mut Desk| &mut s.file_search)
+                .on_submit(|s: &mut Desk, _| s.search_files())
+                .disabled(s.busy)
+                .build(k)
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            button("Search")
+                .disabled(s.busy)
+                .on_press(Desk::search_files)
+                .build(k)
+                .key("file-search-submit"),
+        );
     if !s.folder.as_os_str().is_empty() {
         let parent = s
             .folder
             .parent()
             .unwrap_or_else(|| std::path::Path::new(""))
             .to_path_buf();
-        tree = tree.child(
+        controls = controls.child(
             button("Parent folder")
                 .icon(&icons::BACK)
                 .variant(ButtonVariant::Ghost)
@@ -339,6 +352,7 @@ pub fn files(s: &Desk, k: &Kit) -> El {
                 .justify_start(),
         );
     }
+    actions.push(controls);
     let folder_path = if s.folder.as_os_str().is_empty() {
         "Repository root".into()
     } else {
