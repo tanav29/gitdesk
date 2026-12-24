@@ -1,23 +1,12 @@
 use super::{
-    ACCENT, Desk, INK, MUTED, PAGE, RAIL, RULE, button, color, divider, heading, label, scroll_list,
+    ACCENT, Desk, INK, MUTED, PAGE, RAIL, RULE, button, color, divider, glyph, icons, label,
+    rail_item, scroll_list,
 };
 use crate::git::Snapshot;
 use crate::readme::{Document, RemoteImages, SCROLL_KEY};
 use rune::{Color, Cursor, El, Family, Icon, TextStyle, col, icon, memo, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle, TextInput, glyphs,
-};
-
-static BRANCH: Icon = Icon {
-    name: "gitdesk-branch",
-    view: 16.0,
-    body: r#"<path d="M4.5 4.5v7M4.5 9.5h3a4 4 0 0 0 4-4v-1" stroke="currentColor" stroke-linecap="round"/><circle cx="4.5" cy="3" r="1.5" stroke="currentColor"/><circle cx="4.5" cy="13" r="1.5" stroke="currentColor"/><circle cx="11.5" cy="3" r="1.5" stroke="currentColor"/>"#,
-};
-
-static REMOTE: Icon = Icon {
-    name: "gitdesk-remote",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor"/><ellipse cx="8" cy="8" rx="2.7" ry="6" stroke="currentColor"/><path d="M2 8h12" stroke="currentColor"/>"#,
 };
 
 pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
@@ -36,18 +25,18 @@ pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
     };
     let branches = data.branches.len();
     let remotes = data.remotes.len();
-    let mut summary = col().px(4.0).gap(8.0).child(
+    let mut summary = col().px(3.0).gap(6.0).child(
         row()
-            .gap(18.0)
+            .gap(14.0)
             .center_y()
             .child(status_item(status_icon, status, status_color))
             .child(status_item(
-                &BRANCH,
+                &icons::BRANCH,
                 count_label(branches as u64, "branch", "branches"),
                 MUTED,
             ))
             .child(status_item(
-                &REMOTE,
+                &icons::REMOTE,
                 count_label(remotes as u64, "remote", "remotes"),
                 MUTED,
             )),
@@ -69,7 +58,7 @@ pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
                     MUTED,
                 ))
                 .child(status_item(
-                    &BRANCH,
+                    &icons::BRANCH,
                     count_label(stats.fork_count, "fork", "forks"),
                     MUTED,
                 )),
@@ -79,15 +68,15 @@ pub fn home(s: &Desk, data: &Snapshot, k: &Kit) -> El {
         }
     }
     scroll_list(
-        col().w_full().items_center().pt(4.0).pb(16.0).child(
-            col()
-                .w_full()
-                .max_w(784.0)
-                .min_w(0.0)
-                .gap(16.0)
-                .child(summary)
-                .child(readme_panel(s, k)),
-        ),
+        col()
+            .w_full()
+            .max_w(860.0)
+            .min_w(0.0)
+            .pt(2.0)
+            .pb(8.0)
+            .gap(10.0)
+            .child(summary)
+            .child(readme_panel(s, k)),
     )
     .key(SCROLL_KEY)
 }
@@ -125,17 +114,13 @@ fn readme_panel(s: &Desk, k: &Kit) -> El {
             file_label.child(label(parent.display().to_string(), 11.0, 500.0, MUTED).truncate());
     }
     let mut header = row()
-        .min_h(48.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(34.0)
+        .px(9.0)
+        .py(4.0)
         .center_y()
         .gap(6.0)
-        .fill(color("#edf4fb"))
-        .child(
-            icon(&glyphs::FILE_TEXT, 20.0)
-                .color(color(ACCENT))
-                .a11y_hidden(),
-        )
+        .fill(color(RAIL))
+        .child(glyph(&glyphs::FILE_TEXT, MUTED))
         .child(file_label);
     if let Some(doc) = doc {
         if doc
@@ -208,13 +193,12 @@ fn readme_panel(s: &Desk, k: &Kit) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(color("#ffffff"))
+        .clip_rounded(5.0)
+        .fill(color(PAGE))
         .border(1.0, color(RULE))
         .child(header)
         .child(divider())
-        .child(col().w_full().min_w(0.0).px(24.0).py(20.0).child(body))
+        .child(col().w_full().min_w(0.0).px(16.0).py(14.0).child(body))
 }
 
 fn readme_button(title: &str, glyph: &'static Icon) -> Button {
@@ -325,21 +309,19 @@ fn render_readme(s: &Desk, doc: &std::sync::Arc<Document>, k: &Kit) -> El {
 }
 
 pub fn files(s: &Desk, k: &Kit) -> El {
-    let mut tree = col()
-        .w(230.0)
-        .min_h(0.0)
-        .gap(3.0)
-        .child(heading("Files", 17.0))
-        .child(
-            TextInput::new(&s.file_search)
-                .height(32.0)
-                .label("Search files")
-                .placeholder("Search files; press Enter")
-                .on_edit(|s: &mut Desk| &mut s.file_search)
-                .on_submit(|s: &mut Desk, _| s.search_files())
-                .disabled(s.busy)
-                .build(k),
-        );
+    let mut tree = col().w(185.0).min_h(0.0).gap(4.0).child(
+        TextInput::new(&s.file_search)
+            .height(29.0)
+            .width(None)
+            .label("Search files")
+            .placeholder("Search files")
+            .leading_icon(&glyphs::SEARCH)
+            .on_edit(|s: &mut Desk| &mut s.file_search)
+            .on_submit(|s: &mut Desk, _| s.search_files())
+            .disabled(s.busy)
+            .build(k)
+            .help("Press Enter to search"),
+    );
     if !s.folder.as_os_str().is_empty() {
         let parent = s
             .folder
@@ -347,48 +329,56 @@ pub fn files(s: &Desk, k: &Kit) -> El {
             .unwrap_or_else(|| std::path::Path::new(""))
             .to_path_buf();
         tree = tree.child(
-            button("← Parent folder")
+            button("Parent folder")
+                .icon(&icons::BACK)
                 .variant(ButtonVariant::Ghost)
                 .disabled(s.busy)
                 .on_press(move |s: &mut Desk| s.open_folder(parent.clone()))
-                .build(k),
+                .build(k)
+                .px(7.0)
+                .justify_start(),
         );
     }
+    let folder_path = if s.folder.as_os_str().is_empty() {
+        "Repository root".into()
+    } else {
+        s.folder.to_string_lossy()
+    };
     tree = tree.child(
-        label(
-            if s.folder.as_os_str().is_empty() {
-                "/".into()
-            } else {
-                s.folder.display().to_string()
-            },
-            12.0,
-            500.0,
-            MUTED,
-        )
-        .wrap_anywhere(),
+        label(folder_path.as_ref(), 12.0, 600.0, MUTED)
+            .help(folder_path.as_ref())
+            .truncate_middle(),
     );
-    let mut list = col().gap(2.0);
+    let mut list = col().gap(1.0);
     for entry in &s.files {
         let path = entry.path.clone();
-        let name = format!(
-            "{}  {}",
-            if entry.directory { "▸" } else { "·" },
-            entry.name
-        );
         let folder = entry.directory;
-        list = list.child(
-            button(name)
-                .variant(ButtonVariant::Ghost)
-                .disabled(s.busy)
-                .on_press(move |s: &mut Desk| {
-                    if folder {
-                        s.open_folder(path.clone())
-                    } else {
-                        s.open_file(path.clone())
-                    }
-                })
-                .build(k),
-        );
+        let selected = s.selected_file.as_ref() == Some(&path);
+        let asset = if folder {
+            &glyphs::FOLDER
+        } else {
+            &glyphs::FILE
+        };
+        let mut item = rail_item(&entry.name, asset, selected, s.busy)
+            .description(if selected {
+                "Selected file"
+            } else if folder {
+                "Folder"
+            } else {
+                "File"
+            })
+            .help(path.to_string_lossy())
+            .key(format!("file-entry-{}", path.display()));
+        if !s.busy {
+            item = item.on_press(move |s: &mut Desk| {
+                if folder {
+                    s.open_folder(path.clone())
+                } else {
+                    s.open_file(path.clone())
+                }
+            });
+        }
+        list = list.child(item);
     }
     tree = tree.child(scroll_list(list));
     let title = s
@@ -398,10 +388,11 @@ pub fn files(s: &Desk, k: &Kit) -> El {
         .unwrap_or_else(|| "Select a file to preview".into());
     let mut code = col().gap(0.0);
     for (index, line) in s.file_lines.iter().enumerate() {
-        let mut line_view =
-            row()
-                .gap(0.0)
-                .child(label(format!("{:4}  ", index + 1), 12.0, 400.0, MUTED));
+        let mut line_view = row().child(
+            text(format!("{:4}  ", index + 1))
+                .font(TextStyle::new(12.0, 400.0).family(Family::SystemMono))
+                .color(color(MUTED)),
+        );
         for (part, ink) in line {
             line_view = line_view.child(
                 text(part.clone())
@@ -416,14 +407,34 @@ pub fn files(s: &Desk, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .gap(8.0)
-        .child(label(title, 13.0, 600.0, INK).wrap_anywhere())
+        .gap(5.0)
+        .child(
+            row()
+                .h(29.0)
+                .gap(6.0)
+                .center_y()
+                .child(glyph(&glyphs::FILE_CODE, MUTED))
+                .child(
+                    label(&title, 13.0, 600.0, INK)
+                        .min_w(0.0)
+                        .truncate_middle()
+                        .help(title),
+                ),
+        )
         .child(divider())
-        .child(scroll_list(code));
+        .child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .scroll_xy()
+                .child(code),
+        );
     row()
         .grow(1.0)
         .min_h(0.0)
-        .gap(16.0)
+        .gap(9.0)
         .child(tree)
+        .child(rune::el().w(1.0).fill(color(RULE)))
         .child(preview)
 }

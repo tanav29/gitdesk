@@ -837,9 +837,8 @@ fn linked_worktrees_can_be_created_opened_locked_and_safely_removed() {
     let repo = tmp.path().join("main");
     init(&repo);
     fixture_git(&repo, &["commit", "--allow-empty", "-m", "base"]);
-    let path = tmp.path().join("new tree");
+    let path = tmp.path().join("topic");
     Action::AddWorktree {
-        path: path.clone(),
         mode: git::WorktreeMode::NewBranch,
         branch: "topic".into(),
         start: "HEAD".into(),
@@ -878,21 +877,78 @@ fn linked_worktrees_can_be_created_opened_locked_and_safely_removed() {
         .unwrap();
     assert!(!path.exists());
     for mode in [git::WorktreeMode::Existing, git::WorktreeMode::Detached] {
+        let destination = if mode == git::WorktreeMode::Detached {
+            let head = fixture_git(&repo, &["rev-parse", "HEAD"]);
+            tmp.path().join(format!("detached-{}", &head[..8]))
+        } else {
+            path.clone()
+        };
         Action::AddWorktree {
-            path: path.clone(),
             mode,
             branch: "topic".into(),
             start: "".into(),
         }
         .apply(&repo)
         .unwrap();
-        let trees = git::snapshot(&path).unwrap().worktrees;
+        let trees = git::snapshot(&destination).unwrap().worktrees;
         let tree = trees.iter().find(|t| t.current).unwrap();
         assert_eq!(tree.branch.is_none(), mode == git::WorktreeMode::Detached);
         Action::RemoveWorktree(tree.path.clone())
             .apply(&repo)
             .unwrap();
     }
+}
+
+#[test]
+fn worktree_form_uses_a_branch_destination_and_selected_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("project");
+    init(&repo);
+    fixture_git(&repo, &["commit", "--allow-empty", "-m", "release"]);
+    fixture_git(&repo, &["branch", "release"]);
+    let release = fixture_git(&repo, &["rev-parse", "release"]);
+    fixture_git(&repo, &["commit", "--allow-empty", "-m", "main"]);
+    let linked = tmp.path().join("nested").join("linked");
+    fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    fixture_git(
+        &repo,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    );
+    let mut rt = Runtime::new(
+        Desk::new(Some(linked.clone())),
+        view::view,
+        MIN_WINDOW_SIZE,
+        Env {
+            system_dark: false,
+            scale: 1.0,
+        },
+    );
+    rt.poll = Some(|s, _, _| s.poll());
+    settle(&mut rt);
+    click(&mut rt, "tab-Worktrees");
+    assert!(rt.find("worktree-path").is_none());
+    click(&mut rt, "worktree-branch");
+    rt.paste("feature/topic");
+    settle(&mut rt);
+    click(&mut rt, "worktree-start-trigger");
+    // HEAD, then the three local branches in name order.
+    click(&mut rt, "option3");
+    assert_eq!(rt.state.worktrees.start.as_deref(), Some("release"));
+
+    let destination = tmp.path().join("feature-topic");
+    fs::create_dir(&destination).unwrap();
+    click(&mut rt, "add-worktree");
+    assert!(rt.state.workspace.notice.contains("feature-topic"));
+    assert_eq!(rt.state.worktrees.branch.text, "feature/topic");
+    assert!(destination.is_dir());
+    fs::remove_dir(&destination).unwrap();
+    click(&mut rt, "add-worktree");
+    assert_eq!(fixture_git(&destination, &["rev-parse", "HEAD"]), release);
+    assert_eq!(
+        fixture_git(&destination, &["branch", "--show-current"]),
+        "feature/topic"
+    );
+    assert!(!linked.parent().unwrap().join("feature-topic").exists());
 }
 
 #[test]
@@ -1090,13 +1146,12 @@ fn linked_checkout_rebase_continues_independently_and_rejects_a_moved_source() {
     use git::{Integration, IntegrationMode, Operation, Recovery, WorktreeMode};
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("main");
-    let linked = tmp.path().join("linked");
+    let linked = tmp.path().join("topic");
     init(&repo);
     fs::write(repo.join("f"), "base").unwrap();
     fixture_git(&repo, &["add", "f"]);
     fixture_git(&repo, &["commit", "-m", "base"]);
     Action::AddWorktree {
-        path: linked.clone(),
         mode: WorktreeMode::NewBranch,
         branch: "topic".into(),
         start: "".into(),

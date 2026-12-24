@@ -1,9 +1,9 @@
 use super::{
     ACCENT, ADDED, Desk, INK, MUTED, PAGE, RAIL, REMOVED, RULE, SELECTED, button, color, divider,
-    label, scroll_list,
+    glyph, label, scroll_list,
 };
 use rune::{El, Family, TextStyle, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, glyphs};
 
 const PAGE_LINES: usize = 600;
 
@@ -195,10 +195,11 @@ fn file_view(file: File<'_>) -> El {
     );
     let mut header = row()
         .px(10.0)
-        .py(9.0)
-        .gap(8.0)
+        .py(6.0)
+        .gap(6.0)
         .center_y()
         .fill(color(RAIL))
+        .child(glyph(&glyphs::FILE_CODE, MUTED))
         .child(
             label(path, 13.0, 600.0, INK)
                 .grow(1.0)
@@ -210,7 +211,7 @@ fn file_view(file: File<'_>) -> El {
         header = header.child(label(status, 12.0, 500.0, MUTED));
     }
     let mut body = col()
-        .clip_rounded(8.0)
+        .clip_rounded(5.0)
         .border(1.0, color(RULE))
         .border_layout()
         .child(header)

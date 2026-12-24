@@ -35,7 +35,7 @@ Use Ctrl on Windows and Linux, or Command on macOS.
 
 ## Projects and overview
 
-Every successfully opened repository or worktree is added to the Projects sidebar. Use the arrows to reorder projects and **x** to remove one from the sidebar; removing it does not delete files. The list is saved between sessions and is also available in the opening screen. Reopening a project leaves its position unchanged.
+Every successfully opened repository or worktree is added to the Projects sidebar. Use the arrow buttons to reorder projects or the **Remove from projects** button to take an entry off the list and keep its files on disk. The list is saved between sessions and is also available in the opening screen. Reopening a project leaves its position unchanged.
 
 **Overview** shows the current branch and local working-tree statistics, followed by the rendered README. When GitHub CLI can access a GitHub remote, repository stars, forks and description appear as they load. Local information stays available without GitHub.
 
@@ -47,7 +47,7 @@ The README preview supports GitHub-style Markdown, tables, task lists, alerts, f
 
 Use **Changes** to stage or unstage individual files. To work on multiple files, use the checkboxes beside their names or the checkbox in a section header, then choose **Stage selected** or **Unstage selected**. Enter a commit message and choose **Commit staged** to commit the index. The app keeps a separate message draft for each repository until you close the app.
 
-The **More** menu beside the commit button lets you add a signed-off-by trailer, sign with your configured Git signing key, amend the last commit, or allow a commit with no file changes. When amending, leave the message blank to reuse the previous message. Options apply to the next successful commit.
+The **Commit options** menu beside the commit button lets you add a signed-off-by trailer, sign with your configured Git signing key, amend the last commit, or allow a commit with no file changes. When amending, leave the message blank to reuse the previous message. Options apply to the next successful commit.
 
 In **Stashes**, save staged and unstaged changes with an optional message. Check **Include untracked files** to save new files too. **Apply** restores the changes and keeps the stash. **Pop** removes the stash after a successful restore. **Restore staged state** is on by default.
 
@@ -71,7 +71,7 @@ When an operation stops, **Changes** shows the conflicted paths. Edit the files 
 
 In **Tags**, enter a name and an optional target branch, tag, or commit. The target defaults to HEAD. Add an annotation to create an annotated tag, or leave it blank for a lightweight tag. A tag’s **Actions** menu opens its target commit, pushes that single tag to a configured remote, or deletes it locally.
 
-In **Worktrees**, enter a destination folder and choose a new branch, an available local branch, or a detached checkout. New branches and detached worktrees accept a starting revision. Relative paths start at the open repository. The list shows each checkout’s branch or detached HEAD, folder, and lock status. **Open** switches GitDesk to that worktree. **Lock** protects a linked worktree from removal and pruning. **Remove** requires confirmation and Git checks the worktree for changes.
+In **Worktrees**, choose a new branch, an available local branch, or a detached checkout. GitDesk creates the folder beside the main repository, using the branch name with slashes replaced by hyphens. A detached checkout uses `detached-<short commit ID>`. For new branches and detached checkouts, **Start at** defaults to HEAD and lets you pick a local or remote-tracking branch or enter a custom revision. The list shows each checkout’s branch or detached HEAD, folder, and lock status. **Open** switches GitDesk to that worktree. **Lock** protects a linked worktree from removal and pruning. **Remove** requires confirmation and Git checks the worktree for changes.
 
 ### Repository tools
 

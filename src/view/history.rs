@@ -2,7 +2,7 @@ use super::{ACCENT, Desk, HOVER, INK, MUTED, SELECTED, color, label, scroll_list
 use crate::git::Commit;
 use rune::{Color, El, Path, Shape, canvas, col, el, row, shape::LineCap};
 
-const ROW_HEIGHT: f32 = 34.0;
+const ROW_HEIGHT: f32 = 29.0;
 const LANE_COLORS: [&str; 6] = [
     ACCENT, "#7844a1", "#15776c", "#a65321", "#b04463", "#526176",
 ];
@@ -126,7 +126,7 @@ pub(super) fn view(s: &Desk, history: &[Commit]) -> El {
             .is_some_and(|selected| selected.id == commit.id);
         let mut item = row()
             .px(8.0)
-            .gap(10.0)
+            .gap(7.0)
             .center_y()
             .h(ROW_HEIGHT)
             .radius(5.0)
@@ -145,7 +145,7 @@ pub(super) fn view(s: &Desk, history: &[Commit]) -> El {
                     .truncate(),
             )
             .child(
-                label(&commit.title, 14.0, 500.0, INK)
+                label(&commit.title, 13.0, 500.0, INK)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),

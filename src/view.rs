@@ -1,15 +1,19 @@
 use super::{BranchPrompt, Desk, DiffMode, ExternalTarget, Tab};
 use crate::git::{Action, Change, CommitOptions, ConfigEdit, Scope, Snapshot};
-use rune::{Color, Cx, El, FileDialogOptions, ScrollSpec, Shadow, TextStyle, col, el, row, text};
+use rune::{
+    Color, Cx, El, FileDialogOptions, Icon, ScrollSpec, Shadow, TextStyle, col, el, icon, row, text,
+};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Kit, Menu, MenuItem, PaletteFocus, PaletteSeed,
-    Placement, Select, SelectAppearance, TextInput, root,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
+    MenuItem, PaletteFocus, PaletteSeed, Placement, Select, SelectAppearance, TextInput, glyphs,
+    root,
 };
 
 mod diff;
 mod github_thread;
 mod history;
 mod history_actions;
+mod icons;
 mod integration;
 mod project;
 pub(crate) use history_actions::HistoryForm;
@@ -17,14 +21,14 @@ mod stashes;
 mod tags;
 mod worktrees;
 
-const PAGE: &str = "#f8fbff";
-const RAIL: &str = "#e8f1fa";
-const HOVER: &str = "#dceaf6";
-const SELECTED: &str = "#d5e8fa";
-pub(crate) const INK: &str = "#1b293b";
-pub(crate) const MUTED: &str = "#526278";
-pub(crate) const ACCENT: &str = "#2451b8";
-pub(crate) const RULE: &str = "#cbdbe9";
+const PAGE: &str = "#ffffff";
+const RAIL: &str = "#f6f8f8";
+const HOVER: &str = "#ebefef";
+const SELECTED: &str = "#e0f0ec";
+pub(crate) const INK: &str = "#1d292e";
+pub(crate) const MUTED: &str = "#526269";
+pub(crate) const ACCENT: &str = "#11665d";
+pub(crate) const RULE: &str = "#dbe4e2";
 const ADDED: &str = "#21623e";
 const REMOVED: &str = "#a3323a";
 
@@ -38,57 +42,44 @@ fn light_kit() -> Kit {
         PaletteFocus::Accent,
     );
     let c = &mut kit.c;
-    c.bg_button_neutral = color("#e8f3fc");
+    c.layer_01 = color(PAGE);
+    c.bg_button_neutral = color(HOVER);
     c.bg_contrast = color(ACCENT);
     c.text_faint = color(MUTED);
     c.border_muted = color(RULE);
-    c.border_weak = color("#8190a3");
+    c.border_weak = color("#7b8d8b");
+    c.border_focus = color(ACCENT);
     c.std_border = color(ACCENT);
     c.std_icon = color(ACCENT);
     c.surface_weak = color(SELECTED);
-    kit.radius.md = 10.0;
-    kit.radius.lg = 14.0;
-    kit.radius.xl = 18.0;
-    kit.elevation.button_neutral = vec![
-        Shadow {
-            spread: 1.0,
-            inset: true,
-            color: color("#ffffff").alpha(0.9),
-            ..Shadow::default()
-        },
-        Shadow {
-            blur: 5.0,
-            y: 2.0,
-            color: color("#7395b3").alpha(0.25),
-            ..Shadow::default()
-        },
-    ];
-    kit.elevation.button_contrast = vec![
-        Shadow {
-            spread: 1.0,
-            inset: true,
-            color: color("#d8edff").alpha(0.55),
-            ..Shadow::default()
-        },
-        Shadow {
-            blur: 6.0,
-            y: 2.0,
-            color: color("#4b75a4").alpha(0.3),
-            ..Shadow::default()
-        },
-    ];
-    kit.ring = None;
+    kit.radius.sm = 4.0;
+    kit.radius.md = 5.0;
+    kit.radius.lg = 6.0;
+    kit.radius.xl = 8.0;
+    kit.elevation.button_neutral = vec![];
+    kit.elevation.button_contrast = vec![];
     kit.elevation = kit.elevation.with_input(vec![Shadow {
         spread: 1.0,
         inset: true,
-        color: color("#ffffff"),
+        color: kit.c.border_weak,
         ..Shadow::default()
     }]);
+    kit.ring = None;
     kit
 }
 
 pub(crate) fn button(title: impl Into<String>) -> Button {
-    Button::new(title).control_size(ControlSize::Large)
+    Button::new(title)
+}
+
+fn icon_button(glyph: &'static Icon, title: impl Into<String>) -> IconButton {
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::Ghost)
+        .help(title)
+}
+
+fn glyph(icon_asset: &'static Icon, ink: &str) -> El {
+    icon(icon_asset, 16.0).color(color(ink)).a11y_hidden()
 }
 
 pub(crate) fn color(hex: &str) -> Color {
@@ -105,16 +96,32 @@ fn divider() -> El {
 fn heading(title: &str, size: f32) -> El {
     label(title, size, 650.0, INK).role("heading").level(1)
 }
-fn branch_badge(title: &str) -> El {
-    row()
-        .h(24.0)
-        .max_w(140.0)
-        .px(8.0)
+fn badge(title: &str, asset: Option<&'static Icon>) -> El {
+    let mut chip = row()
+        .h(21.0)
+        .max_w(156.0)
+        .px(6.0)
+        .gap(4.0)
         .center_y()
-        .radius(5.0)
+        .radius(4.0)
         .fill(color(SELECTED))
-        .help(title)
-        .child(label(title, 12.0, 600.0, ACCENT).truncate())
+        .help(title);
+    if let Some(asset) = asset {
+        chip = chip.child(glyph(asset, ACCENT));
+    }
+    chip.child(label(title, 12.0, 600.0, ACCENT).min_w(0.0).truncate())
+}
+
+fn brand_mark(size: f32) -> El {
+    el().size(size, size)
+        .center()
+        .radius(6.0)
+        .fill(color(ACCENT))
+        .child(
+            icon(&icons::BRANCH, size * 0.64)
+                .color(color(PAGE))
+                .a11y_hidden(),
+        )
 }
 fn scroll_list(body: El) -> El {
     col()
@@ -135,6 +142,7 @@ fn command(k: &Kit, name: &str, action: Action, disabled: bool) -> El {
 
 fn opener(s: &Desk, k: &Kit) -> El {
     let browse = button("Browse…")
+        .icon(&glyphs::FOLDER_OPEN)
         .variant(ButtonVariant::Neutral)
         .disabled(s.busy)
         .on_press_tx(|s: &mut Desk, tx| {
@@ -152,7 +160,7 @@ fn opener(s: &Desk, k: &Kit) -> El {
             );
         })
         .build(k)
-        .h(36.0)
+        .h(32.0)
         .key("browse");
     let mut actions = row().gap(8.0).justify_end();
     if s.workspace.selected.is_some() {
@@ -169,32 +177,29 @@ fn opener(s: &Desk, k: &Kit) -> El {
     }
     actions = actions.child(
         button("Open")
+            .icon(&glyphs::ARROW_RIGHT)
             .variant(ButtonVariant::Contrast)
             .disabled(s.busy || s.path.text.trim().is_empty())
             .on_press(|s: &mut Desk| s.open_input())
             .build(k)
-            .w(88.0)
+            .h(30.0)
+            .w(90.0)
             .key("open-path"),
     );
     let mut panel = col()
-        .w(510.0)
-        .padding(24.0)
-        .gap(16.0)
-        .radius(20.0)
-        .border(1.0, color("#ffffff"))
-        .backdrop_blur(16.0)
-        .fill(color(PAGE).alpha(0.86))
-        .shadow(14.0, 32.0, color("#486b8b").alpha(0.18))
+        .w_full()
+        .max_w(460.0)
+        .padding(16.0)
+        .gap(12.0)
+        .radius(8.0)
+        .border(1.0, color(RULE))
+        .fill(color(PAGE))
         .child(
-            col()
-                .gap(5.0)
-                .child(heading("Open repository", 24.0))
-                .child(label(
-                    "Choose a local Git repository or worktree.",
-                    14.0,
-                    400.0,
-                    MUTED,
-                )),
+            row()
+                .center_y()
+                .gap(9.0)
+                .child(brand_mark(28.0))
+                .child(heading("Open repository", 18.0)),
         )
         .child(
             col()
@@ -206,7 +211,7 @@ fn opener(s: &Desk, k: &Kit) -> El {
                         .center_y()
                         .child(
                             TextInput::new(&s.path)
-                                .height(36.0)
+                                .height(32.0)
                                 .label("Repository path")
                                 .placeholder("Enter a folder path")
                                 .on_edit(|s: &mut Desk| &mut s.path)
@@ -222,17 +227,15 @@ fn opener(s: &Desk, k: &Kit) -> El {
                 ),
         );
     if !s.recent.is_empty() {
-        let mut recent = col().gap(2.0).child(label("Projects", 13.0, 600.0, MUTED));
+        let mut recent = col().gap(1.0).child(label("Projects", 12.0, 650.0, MUTED));
         for path in &s.recent {
             let path = path.clone();
             let title = path.display().to_string();
-            recent = recent.child(
-                button(title)
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(s.busy)
-                    .on_press(move |s: &mut Desk| s.open(path.clone()))
-                    .build(k),
-            );
+            let mut item = rail_item(&title, &glyphs::FOLDER, false, s.busy).help(&title);
+            if !s.busy {
+                item = item.on_press(move |s: &mut Desk| s.open(path.clone()));
+            }
+            recent = recent.child(item);
         }
         panel = panel.child(
             col()
@@ -249,162 +252,178 @@ fn opener(s: &Desk, k: &Kit) -> El {
     col()
         .w_full()
         .h_full()
+        .padding(12.0)
         .center()
-        .gradient(color("#dbeaf7"), color("#b9d5e8"))
+        .fill(color(RAIL))
         .child(panel.child(actions))
 }
 
+fn rail_item(title: &str, asset: &'static Icon, active: bool, disabled: bool) -> El {
+    let ink = if active { ACCENT } else { INK };
+    row()
+        .h(25.0)
+        .px(7.0)
+        .gap(7.0)
+        .center_y()
+        .radius(4.0)
+        .role("button")
+        .label(title)
+        .description(if active { "Current view" } else { "" })
+        .disabled(disabled)
+        .focusable(!disabled)
+        .focus_ring(2.0, 0.0, color(ACCENT))
+        .hover(color(if active { SELECTED } else { HOVER }))
+        .fill(if active {
+            color(SELECTED)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(glyph(asset, if active { ACCENT } else { MUTED }))
+        .child(
+            label(title, 13.0, if active { 650.0 } else { 500.0 }, ink)
+                .min_w(0.0)
+                .grow(1.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+fn tab_icon(tab: Tab) -> &'static Icon {
+    match tab {
+        Tab::Home => &icons::OVERVIEW,
+        Tab::Files => &glyphs::FOLDER,
+        Tab::Changes => &icons::CHANGES,
+        Tab::Diff(_) => &icons::DIFF,
+        Tab::History => &icons::HISTORY,
+        Tab::Branches => &icons::BRANCH,
+        Tab::Stashes => &icons::STASH,
+        Tab::Settings => &icons::SETTINGS,
+        Tab::GitHub => &icons::REMOTE,
+        Tab::Tags => &icons::TAG,
+        Tab::Worktrees => &icons::WORKTREES,
+    }
+}
+
 fn sidebar(s: &Desk, k: &Kit) -> El {
-    let bare = s.workspace.snapshot.as_ref().is_some_and(|data| data.bare);
+    let snapshot = s.workspace.snapshot.as_ref();
+    let bare = snapshot.is_some_and(|data| data.bare);
     let current = if bare && s.tab == Tab::Changes {
         Tab::History
     } else {
         s.tab
     };
-    let mut rail = col()
-        .gap(1.0)
-        .child(
-            row()
-                .h(40.0)
-                .px(10.0)
-                .center_y()
-                .child(label("GitDesk", 17.0, 700.0, INK)),
-        )
-        .child(el().h(4.0));
-    let mut primary = row().gap(2.0);
-    for (title, tab, glyph) in [
-        ("Overview", Tab::Home, &rune_kit::glyphs::FILE_TEXT),
-        ("Files", Tab::Files, &rune_kit::glyphs::FOLDER),
-    ] {
-        primary = primary.child(
-            button(title)
-                .icon(glyph)
-                .variant(if current == tab {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .disabled(s.busy)
-                .on_press(move |s: &mut Desk| s.select_tab(tab))
-                .build(k)
-                .grow(1.0),
-        );
-    }
-    rail = rail.child(primary);
-    for (index, (title, tab)) in s.tabs().into_iter().enumerate() {
+    let mut rail = col().gap(1.0);
+    let primary = [("Overview", Tab::Home), ("Files", Tab::Files)];
+    let views = primary.into_iter().chain(s.tabs());
+    for (index, (title, tab)) in views.enumerate() {
         if bare && matches!(tab, Tab::Changes | Tab::Stashes) {
             continue;
         }
-        if tab == Tab::Settings {
-            rail = rail.child(el().h(2.0)).child(divider()).child(el().h(2.0));
+        if matches!(tab, Tab::Settings) || index == primary.len() {
+            rail = rail.child(el().h(3.0)).child(divider()).child(el().h(3.0));
         }
         let active = tab == current || matches!((tab, current), (Tab::Diff(_), Tab::Diff(_)));
-        let mut item = row()
+        let mut item = rail_item(title, tab_icon(tab), active, s.busy)
             .key(format!("tab-{title}"))
-            .h(27.0)
-            .px(8.0)
-            .gap(8.0)
-            .center_y()
-            .role("button")
-            .label(title)
-            .description(if active { "Current view" } else { "" })
-            .disabled(s.busy)
-            .help(title)
-            .help_keys([super::PRIMARY_KEY, &(index + 1).to_string()])
-            .focusable(!s.busy)
-            .radius(10.0)
-            .focus_ring(2.0, 0.0, color(ACCENT))
-            .hover(color(if active { SELECTED } else { HOVER }))
-            .fill(if active {
-                color(SELECTED)
+            .help(title);
+        if index >= primary.len() {
+            item = item.help_keys([super::PRIMARY_KEY, &(index - primary.len() + 1).to_string()]);
+        }
+        if matches!(tab, Tab::Changes)
+            && let Some(count) = snapshot
+                .map(|data| data.changes.len())
+                .filter(|&count| count != 0)
+        {
+            item = item.description(if active {
+                format!("Current view, {count} changed files")
             } else {
-                Color::TRANSPARENT
-            })
-            .child(el().w(3.0).h(18.0).radius(1.5).fill(if active {
-                color(ACCENT)
-            } else {
-                Color::TRANSPARENT
-            }))
-            .child(
-                label(
-                    title,
-                    14.0,
-                    if active { 650.0 } else { 500.0 },
-                    if active { ACCENT } else { INK },
-                )
-                .a11y_hidden(),
-            );
+                format!("{count} changed files")
+            });
+            item = item.child(label(count.to_string(), 11.0, 600.0, MUTED).a11y_hidden());
+        }
         if !s.busy {
             item = item.on_press(move |s: &mut Desk| s.select_tab(tab));
         }
         rail = rail.child(item);
     }
-    let mut projects = col().gap(2.0).child(label("Projects", 12.0, 600.0, MUTED));
+
+    if !s.recent.is_empty() {
+        rail = rail.child(el().h(5.0)).child(divider()).child(
+            row().h(22.0).px(7.0).center_y().child(
+                label("Projects", 12.0, 650.0, MUTED)
+                    .role("heading")
+                    .level(2),
+            ),
+        );
+    }
     for (index, path) in s.recent.iter().enumerate() {
+        let full_path = path.to_string_lossy();
         let name = path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
+            .map_or_else(|| full_path.clone(), |n| n.to_string_lossy());
         let selected = s.workspace.selected.as_ref() == Some(path);
         let project_path = path.clone();
-        let mut line = row().gap(1.0).center_y().child(
-            button(name)
-                .variant(if selected {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .disabled(s.busy)
-                .on_press(move |s: &mut Desk| s.open(project_path.clone()))
-                .build(k)
-                .grow(1.0)
-                .min_w(0.0)
-                .help(path.display().to_string()),
-        );
-        line = line.child(
-            button("^")
-                .variant(ButtonVariant::Ghost)
+        let mut project = rail_item(&name, &glyphs::FOLDER, selected, s.busy)
+            .grow(1.0)
+            .min_w(0.0)
+            .description(if selected { "Current repository" } else { "" })
+            .help(full_path.as_ref())
+            .key(format!("project-{index}"));
+        if !s.busy {
+            project = project.on_press(move |s: &mut Desk| s.open(project_path.clone()));
+        }
+        let mut line = row().gap(1.0).center_y().child(project);
+        let actions = [
+            icon_button(k.glyph.chevron_up, format!("Move {name} up"))
                 .disabled(s.busy || index == 0)
-                .on_press(move |s: &mut Desk| s.move_project(index, true))
-                .build(k),
-        );
-        line = line.child(
-            button("v")
-                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut Desk| s.move_project(index, true)),
+            icon_button(k.glyph.chevron_down, format!("Move {name} down"))
                 .disabled(s.busy || index + 1 == s.recent.len())
-                .on_press(move |s: &mut Desk| s.move_project(index, false))
-                .build(k),
-        );
-        line = line.child(
-            button("x")
-                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut Desk| s.move_project(index, false)),
+            icon_button(k.glyph.close, format!("Remove {name} from projects"))
                 .disabled(s.busy)
                 .on_press(move |s: &mut Desk| {
                     s.recent.remove(index);
                     s.save_projects();
-                })
-                .build(k)
-                .help("Remove from projects"),
-        );
-        projects = projects.child(line);
+                }),
+        ];
+        for (action, control) in actions.into_iter().enumerate() {
+            line = line.child(
+                control
+                    .control_size(ControlSize::Small)
+                    .build(k)
+                    .key(format!("project-{index}-action-{action}")),
+            );
+        }
+        rail = rail.child(line);
     }
-    rail = rail.child(divider()).child(projects);
     col()
-        .w(240.0)
+        .w(190.0)
         .h_full()
-        .padding(8.0)
-        .gap(3.0)
-        .radius(18.0)
-        .border(1.0, color("#ffffff").alpha(0.8))
-        .backdrop_blur(14.0)
-        .fill(color("#f5faff").alpha(0.72))
+        .padding(7.0)
+        .gap(5.0)
+        .fill(color(RAIL))
+        .child(
+            row()
+                .h(35.0)
+                .px(6.0)
+                .gap(8.0)
+                .center_y()
+                .child(brand_mark(24.0))
+                .child(label("GitDesk", 15.0, 700.0, INK)),
+        )
         .child(scroll_list(rail))
         .child(divider())
         .child(
             button("Open repository")
+                .icon(&glyphs::FOLDER_OPEN)
+                .variant(ButtonVariant::Ghost)
                 .disabled(s.busy)
                 .on_press(Desk::show_opener)
                 .build(k)
+                .h(29.0)
+                .px(7.0)
+                .justify_start()
                 .help("Open repository")
                 .help_keys([super::PRIMARY_KEY, "O"])
                 .key("change-repository"),
@@ -514,6 +533,8 @@ fn github(s: &Desk, k: &Kit) -> El {
 
 fn open_on_github(k: &Kit, url: String) -> El {
     button("Open on GitHub")
+        .icon(&icons::EXTERNAL)
+        .variant(ButtonVariant::Ghost)
         .on_press_tx(move |s: &mut Desk, tx| {
             if let Err(error) = tx.open_url(&url) {
                 s.workspace.notice = error.to_string();
@@ -624,7 +645,7 @@ fn change_name(c: &Change, staged: bool) -> &'static str {
 }
 
 fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
-    let mut files = col().gap(12.0);
+    let mut files = col().gap(8.0);
     for staged in [false, true] {
         let selection = &s.selected_changes[usize::from(staged)];
         let section: Vec<_> = data
@@ -644,15 +665,15 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
         let mixed = count > 0 && !all;
         let action = if staged { "Unstage" } else { "Stage" };
         let mut group = col()
-            .clip_rounded(8.0)
+            .clip_rounded(5.0)
             .border(1.0, color(RULE))
             .border_layout()
             .child(
                 row()
-                    .h(40.0)
-                    .px(12.0)
+                    .h(34.0)
+                    .px(8.0)
                     .center_y()
-                    .gap(10.0)
+                    .gap(7.0)
                     .fill(color(RAIL))
                     .child(
                         Checkbox::new(all)
@@ -673,7 +694,7 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
                             .h(26.0)
                             .key(format!("select-all-{action}")),
                     )
-                    .child(label(name, 14.0, 650.0, INK))
+                    .child(label(name, 13.0, 650.0, INK).role("heading").level(2))
                     .child(
                         row()
                             .h(21.0)
@@ -705,7 +726,6 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
                             },
                             s.busy || count == 0,
                         )
-                        .w(140.0)
                         .key(format!("{action}-selected")),
                     ),
             );
@@ -717,8 +737,8 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
             };
             group = group.child(divider()).child(
                 col()
-                    .px(14.0)
-                    .py(10.0)
+                    .px(10.0)
+                    .py(8.0)
                     .child(label(hint, 13.0, 400.0, MUTED)),
             );
         }
@@ -738,10 +758,10 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
             let path = c.path.clone();
             group = group.child(divider()).child(
                 row()
-                    .h(38.0)
-                    .px(12.0)
+                    .h(31.0)
+                    .px(8.0)
                     .center_y()
-                    .gap(10.0)
+                    .gap(7.0)
                     .fill(if checked {
                         color(SELECTED)
                     } else {
@@ -771,16 +791,29 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
                                 c.path.to_string_lossy()
                             )),
                     )
+                    .child(glyph(&glyphs::FILE, ink))
                     .child(
                         label(c.path.to_string_lossy(), 13.0, 400.0, INK)
                             .grow(1.0)
                             .min_w(0.0)
+                            .help(c.path.to_string_lossy())
                             .truncate_middle(),
                     )
-                    .child(label(kind, 12.0, 500.0, ink).w(74.0))
+                    .child(label(kind, 12.0, 500.0, ink).w(67.0))
                     .child(
-                        command(k, action.label(), action.clone(), s.busy)
-                            .w(84.0)
+                        button(action.label())
+                            .icon(if staged { &icons::MINUS } else { &icons::PLUS })
+                            .variant(ButtonVariant::Ghost)
+                            .help(format!("{} {}", action.label(), c.path.to_string_lossy()))
+                            .disabled(s.busy)
+                            .on_press({
+                                let action = action.clone();
+                                move |s: &mut Desk| s.act(action.clone())
+                            })
+                            .build(k)
+                            .px(6.0)
+                            .justify_start()
+                            .w(78.0)
                             .key(format!("{}-{}", action.label(), c.path.to_string_lossy())),
                     ),
             );
@@ -819,6 +852,7 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
     } else {
         "Commit staged"
     })
+    .icon(k.glyph.check)
     .variant(ButtonVariant::Contrast)
     .disabled(!available)
     .on_press(|s: &mut Desk| s.act(Action::Commit(s.draft.text.clone(), s.commit_options)))
@@ -835,20 +869,18 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
     .filter_map(|(enabled, label)| enabled.then_some(label))
     .collect();
     let mut composer = col()
-        .px(12.0)
-        .py(10.0)
-        .gap(7.0)
-        .radius(8.0)
+        .padding(7.0)
+        .gap(5.0)
+        .radius(5.0)
         .border(1.0, color(RULE))
-        .fill(color(RAIL))
-        .child(label("Commit message", 13.0, 650.0, INK).a11y_hidden());
+        .fill(color(RAIL));
     if !selected.is_empty() {
         composer = composer.child(label(selected.join(" · "), 12.0, 500.0, ACCENT));
     }
     col()
         .min_h(0.0)
         .grow(1.0)
-        .gap(12.0)
+        .gap(8.0)
         .child(scroll_list(files))
         .child(
             composer.child(
@@ -864,14 +896,14 @@ fn changes(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
 
 fn commit_menu(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
     let options = s.commit_options;
-    let trigger = button("More")
-        .variant(ButtonVariant::Neutral)
-        .icon(k.glyph.chevron_down)
-        .help("Commit options")
+    let trigger = icon_button(&icons::MORE, "Commit options")
+        .variant(IconButtonVariant::Neutral)
+        .expanded(s.commit_menu_open)
         .disabled(s.busy)
         .on_press(|s: &mut Desk| s.commit_menu_open = !s.commit_menu_open)
         .build(k)
         .h(32.0)
+        .w(32.0)
         .key("commit-options-button");
     Menu::new("commit-options")
         .trigger(trigger)
@@ -1123,12 +1155,18 @@ fn detail(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
             for branch in &data.branches {
                 let current = branch == &data.branch;
                 let mut line = row()
-                    .h(42.0)
+                    .h(32.0)
                     .gap(8.0)
                     .center_y()
-                    .child(label(branch, 14.0, 500.0, INK).grow(1.0).truncate());
+                    .child(glyph(&icons::BRANCH, MUTED))
+                    .child(
+                        label(branch, 13.0, 500.0, INK)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    );
                 if current {
-                    line = line.child(branch_badge("Current"));
+                    line = line.child(badge("Current", None));
                 }
                 line = line.child(branch_menu(s, data, branch, false, k, layers));
                 body = body.child(line).child(divider());
@@ -1144,12 +1182,17 @@ fn detail(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
             if !data.remote_branches.is_empty() {
                 body = body.child(heading("Remote-tracking branches", 16.0));
                 for branch in &data.remote_branches {
-                    let mut line = row().h(42.0).gap(8.0).center_y().child(
-                        label(branch, 14.0, 500.0, INK)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    );
+                    let mut line = row()
+                        .h(32.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(glyph(&icons::REMOTE, MUTED))
+                        .child(
+                            label(branch, 14.0, 500.0, INK)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        );
                     if !data.bare && data.has_head && data.operation.is_none() {
                         line = line.child(branch_menu(s, data, branch, true, k, layers));
                     }
@@ -1274,11 +1317,11 @@ fn repository_header(s: &Desk, k: &Kit, layers: &mut Vec<El>) -> El {
         .and_then(std::path::Path::file_name)
         .map_or_else(|| "Repository".into(), |name| name.to_string_lossy());
     let mut identity = row()
-        .gap(6.0)
+        .gap(7.0)
         .center_y()
-        .child(label(title, 15.0, 650.0, INK).min_w(0.0).truncate());
+        .child(label(title, 14.0, 700.0, INK).min_w(0.0).truncate());
     if let Some(data) = &s.workspace.snapshot {
-        identity = identity.child(branch_badge(&data.branch));
+        identity = identity.child(badge(&data.branch, Some(&icons::BRANCH)));
     }
     let mut metadata = col().gap(1.0).grow(1.0).min_w(0.0).child(identity);
     if let Some(path) = path {
@@ -1288,25 +1331,28 @@ fn repository_header(s: &Desk, k: &Kit, layers: &mut Vec<El>) -> El {
                 .selectable(true),
         );
     }
-    let header_command = |name: &str, action: Action| {
-        Button::new(name)
-            .control_size(ControlSize::Regular)
+    let header_command = |asset: &'static Icon, action: Action| {
+        button(action.label())
             .variant(ButtonVariant::Ghost)
+            .icon(asset)
             .disabled(s.busy)
             .on_press(move |s: &mut Desk| s.act(action.clone()))
             .build(k)
+            .px(7.0)
+            .h(28.0)
     };
     let mut toolbar = row().center_y().gap(2.0);
     if let Some(data) = &s.workspace.snapshot {
-        toolbar = toolbar.child(header_command("Fetch", Action::Fetch));
+        toolbar = toolbar.child(header_command(&icons::FETCH, Action::Fetch));
         if !data.bare {
-            toolbar = toolbar.child(header_command("Pull", Action::Pull));
+            toolbar = toolbar.child(header_command(&icons::PULL, Action::Pull));
         }
-        toolbar = toolbar.child(header_command("Push", Action::Push));
+        toolbar = toolbar
+            .child(header_command(&icons::PUSH, Action::Push))
+            .child(el().w(1.0).h(17.0).fill(color(RULE)));
     }
-    let refresh = Button::new("Refresh")
-        .control_size(ControlSize::Regular)
-        .variant(ButtonVariant::Ghost)
+    let refresh = icon_button(&icons::REFRESH, "Refresh")
+        .control_size(ControlSize::Large)
         .disabled(s.busy)
         .on_press(Desk::refresh)
         .build(k)
@@ -1315,13 +1361,15 @@ fn repository_header(s: &Desk, k: &Kit, layers: &mut Vec<El>) -> El {
         .key("refresh");
     let open_menu = Menu::new("open-external-menu")
         .trigger(
-            Button::new("Open in")
-                .control_size(ControlSize::Regular)
+            button("Open in")
                 .variant(ButtonVariant::Ghost)
-                .icon(k.glyph.chevron_down)
+                .icon(&icons::EXTERNAL)
+                .expanded(s.open_menu)
                 .disabled(s.busy || s.workspace.selected.is_none())
                 .on_press(|s: &mut Desk| s.open_menu = !s.open_menu)
                 .build(k)
+                .px(7.0)
+                .h(28.0)
                 .key("open-external"),
         )
         .open(s.open_menu)
@@ -1329,20 +1377,23 @@ fn repository_header(s: &Desk, k: &Kit, layers: &mut Vec<El>) -> El {
         .placement(Placement::BottomEnd)
         .item(
             MenuItem::new("File manager")
+                .icon(&glyphs::FOLDER)
                 .on_select(|s: &mut Desk| s.open_external(ExternalTarget::FileManager)),
         )
         .item(
             MenuItem::new("Terminal")
+                .icon(&icons::TERMINAL)
                 .on_select(|s: &mut Desk| s.open_external(ExternalTarget::Terminal)),
         )
         .item(
             MenuItem::new("Visual Studio Code")
+                .icon(&glyphs::FILE_CODE)
                 .on_select(|s: &mut Desk| s.open_external(ExternalTarget::Editor)),
         )
         .build(k, layers);
     row()
         .center_y()
-        .px(20.0)
+        .px(12.0)
         .py(6.0)
         .gap(8.0)
         .child(metadata)
@@ -1356,7 +1407,7 @@ pub fn view(s: &Desk, _: &mut Cx<Desk>) -> El {
     }
     let w = &s.workspace;
     let mut layers = Vec::new();
-    let mut main = col().grow(1.0).min_h(0.0).px(20.0).py(16.0).gap(12.0);
+    let mut main = col().grow(1.0).min_h(0.0).min_w(0.0).padding(10.0).gap(8.0);
     if let Some(data) = &w.snapshot {
         if let Some(op) = data.operation {
             main = main.child(integration::recovery(s, data, op, &k));
@@ -1387,7 +1438,7 @@ pub fn view(s: &Desk, _: &mut Cx<Desk>) -> El {
                     stick_bottom: false,
                 })
                 .child(
-                    label(&w.notice, 12.0, 500.0, INK)
+                    label(&w.notice, 12.0, 500.0, MUTED)
                         .wrap_anywhere()
                         .selectable(true),
                 ),
@@ -1396,17 +1447,15 @@ pub fn view(s: &Desk, _: &mut Cx<Desk>) -> El {
     let body = row()
         .w_full()
         .h_full()
-        .padding(10.0)
-        .gap(10.0)
-        .gradient(color("#d9eaf7"), color("#bed7e9"))
+        .gap(0.0)
+        .fill(color(RAIL))
         .child(sidebar(s, &k))
+        .child(el().w(1.0).h_full().fill(color(RULE)))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
-                .radius(18.0)
-                .border(1.0, color("#ffffff").alpha(0.9))
                 .fill(color(PAGE))
                 .child(repository_header(s, &k, &mut layers))
                 .child(divider())

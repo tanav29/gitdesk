@@ -72,11 +72,12 @@ struct TagForm {
 
 #[derive(Default)]
 struct WorktreeForm {
-    path: TextEdit,
     branch: TextEdit,
     existing: Option<String>,
     picker: bool,
-    start: TextEdit,
+    start: Option<String>,
+    start_picker: bool,
+    revision: TextEdit,
     mode: git::WorktreeMode,
     removing: Option<PathBuf>,
 }
@@ -754,6 +755,7 @@ impl Desk {
         self.tags.menu = None;
         self.worktrees.removing = None;
         self.worktrees.picker = false;
+        self.worktrees.start_picker = false;
         self.tab = tab;
         self.comparison.picker = None;
         if tab == Tab::Home {

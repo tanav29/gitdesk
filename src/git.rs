@@ -373,7 +373,6 @@ pub enum Action {
         action: HistoryAction,
     },
     AddWorktree {
-        path: PathBuf,
         mode: WorktreeMode,
         branch: String,
         start: String,
@@ -520,11 +519,10 @@ impl Action {
             Self::DeleteTag(tag) => return tags::delete(repo, tag),
             Self::PushTag(tag, remote) => return tags::push(repo, tag, remote),
             Self::AddWorktree {
-                path,
                 mode,
                 branch,
                 start,
-            } => return worktrees::add(repo, path, *mode, branch, start),
+            } => return worktrees::add(repo, *mode, branch, start),
             Self::RemoveWorktree(path) => return worktrees::manage(repo, "remove", path),
             Self::LockWorktree(path, locked) => {
                 return worktrees::manage(repo, if *locked { "lock" } else { "unlock" }, path);

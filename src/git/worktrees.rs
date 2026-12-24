@@ -58,24 +58,18 @@ pub(super) fn list(repo: &Path) -> Result<Vec<Worktree>> {
     Ok(trees)
 }
 
-pub(super) fn add(
-    repo: &Path,
-    path: &Path,
-    mode: WorktreeMode,
-    branch: &str,
-    start: &str,
-) -> Result<()> {
+pub(super) fn add(repo: &Path, mode: WorktreeMode, branch: &str, start: &str) -> Result<()> {
     let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
-    let target;
-    if mode == WorktreeMode::Existing {
+    let new_branch;
+    let (target, folder) = if mode == WorktreeMode::Existing {
         output(
             repo,
             &["show-ref", "--verify", &format!("refs/heads/{branch}")],
         )?;
-        target = branch.to_owned();
+        (branch.to_owned(), branch.replace('/', "-"))
     } else {
         let start = if start.is_empty() { "HEAD" } else { start };
-        target = output(
+        let target = output(
             repo,
             &[
                 "rev-parse",
@@ -84,15 +78,43 @@ pub(super) fn add(
                 &format!("{start}^{{commit}}"),
             ],
         )?;
-        if mode == WorktreeMode::Detached {
+        let folder = if mode == WorktreeMode::Detached {
             args.push("--detach".as_ref());
+            format!("detached-{}", target.chars().take(8).collect::<String>())
         } else {
-            output(repo, &["check-ref-format", "--branch", branch])?;
-            args.extend([OsStr::new("-b"), branch.as_ref()]);
-        }
+            new_branch = output(repo, &["check-ref-format", "--branch", branch])?;
+            args.extend([OsStr::new("-b"), new_branch.as_ref()]);
+            new_branch.replace('/', "-")
+        };
+        (target, folder)
+    };
+
+    let mut components = Path::new(&folder).components();
+    if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err(format!("Invalid worktree folder name: {folder}"));
     }
+    let main = list(repo)?
+        .into_iter()
+        .find(|tree| tree.main)
+        .ok_or("Could not find the main worktree.")?;
+    let parent = main
+        .path
+        .parent()
+        .ok_or("The main repository has no parent folder.")?;
+    let path = parent.join(folder);
+    // Reserve the destination so simultaneous requests cannot reuse the same folder.
+    std::fs::create_dir(&path)
+        .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+
     args.extend(["--".as_ref(), path.as_os_str(), target.as_ref()]);
-    git(repo, &args).map(drop)
+    if let Err(error) = git(repo, &args) {
+        // Git may already have cleaned up. Remove only an empty reservation.
+        let _ = std::fs::remove_dir(&path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) fn manage(repo: &Path, command: &str, path: &Path) -> Result<()> {

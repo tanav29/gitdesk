@@ -1,6 +1,47 @@
 use super::*;
 use crate::git::WorktreeMode;
 
+const CUSTOM_REVISION: &str = "Custom revision…";
+const REMOTE_SUFFIX: &str = " (remote)";
+
+fn add_action(form: &crate::WorktreeForm) -> Option<Action> {
+    let branch = match form.mode {
+        WorktreeMode::NewBranch => form.branch.text.trim(),
+        WorktreeMode::Existing => form.existing.as_deref()?,
+        WorktreeMode::Detached => "",
+    };
+    if form.mode == WorktreeMode::NewBranch && branch.is_empty() {
+        return None;
+    }
+    let start = match (form.mode, form.start.as_deref()) {
+        (WorktreeMode::Existing, _) | (_, None | Some("HEAD")) => String::new(),
+        (_, Some(CUSTOM_REVISION)) => {
+            let revision = form.revision.text.trim();
+            if revision.is_empty() {
+                return None;
+            }
+            revision.to_owned()
+        }
+        (_, Some(branch)) => match branch.strip_suffix(REMOTE_SUFFIX) {
+            Some(remote) => format!("refs/remotes/{remote}"),
+            None => format!("refs/heads/{branch}"),
+        },
+    };
+    Some(Action::AddWorktree {
+        mode: form.mode,
+        branch: branch.into(),
+        start,
+    })
+}
+
+fn add_worktree(s: &mut Desk) {
+    if !s.busy
+        && let Some(action) = add_action(&s.worktrees)
+    {
+        s.act(action);
+    }
+}
+
 pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> El {
     let form = &s.worktrees;
     let mut modes = row().gap(4.0);
@@ -19,6 +60,7 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
                 .on_press(move |s: &mut Desk| {
                     s.worktrees.mode = mode;
                     s.worktrees.picker = false;
+                    s.worktrees.start_picker = false;
                 })
                 .disabled(s.busy)
                 .build(k),
@@ -27,30 +69,24 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
     let mut body = col()
         .gap(8.0)
         .child(heading("Worktrees", 20.0))
-        .child(modes)
-        .child(
-            TextInput::new(&form.path)
-                .label("Worktree folder")
-                .placeholder("Folder path (absolute or relative to this repository)")
-                .on_edit(|s: &mut Desk| &mut s.worktrees.path)
-                .disabled(s.busy)
-                .build(k)
-                .key("worktree-path"),
-        );
-    let mut fields = row().gap(8.0);
+        .child(modes);
+    let mut fields = row().gap(8.0).center_y();
     let mut branch_ready = true;
     if form.mode == WorktreeMode::NewBranch {
-        branch_ready = !form.branch.text.trim().is_empty();
         let title = "New branch name";
         fields = fields.child(
             TextInput::new(&form.branch)
                 .label(title)
                 .placeholder(title)
+                .height(30.0)
                 .on_edit(|s: &mut Desk| &mut s.worktrees.branch)
+                .on_submit(|s: &mut Desk, _| add_worktree(s))
                 .disabled(s.busy)
                 .build(k)
                 .grow(1.0)
-                .key("worktree-branch"),
+                .min_w(0.0)
+                .key("worktree-branch")
+                .autofocus(),
         );
     } else if form.mode == WorktreeMode::Existing {
         let branches: Vec<_> = data
@@ -84,39 +120,63 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
         );
     }
     if form.mode != WorktreeMode::Existing {
-        fields = fields.child(
-            TextInput::new(&form.start)
+        let choices: Vec<_> = std::iter::once("HEAD".to_owned())
+            .chain(data.branches.iter().cloned())
+            .chain(
+                data.remote_branches
+                    .iter()
+                    .map(|branch| format!("{branch}{REMOTE_SUFFIX}")),
+            )
+            .chain(std::iter::once(CUSTOM_REVISION.to_owned()))
+            .collect();
+        fields = fields
+            .child(label("Start at", 12.0, 600.0, MUTED).a11y_hidden())
+            .child(
+                Select::new("worktree-start", &choices)
+                    .current(Some(form.start.as_deref().unwrap_or("HEAD")))
+                    .label("Start at")
+                    .appearance(SelectAppearance::Field)
+                    .width(174.0)
+                    .disabled(s.busy)
+                    .open(form.start_picker)
+                    .on_toggle(|s: &mut Desk| s.worktrees.start_picker = true)
+                    .on_close(|s: &mut Desk| s.worktrees.start_picker = false)
+                    .on_choose(|s: &mut Desk, start, _| {
+                        s.worktrees.start = Some(start.into());
+                        s.worktrees.start_picker = false;
+                    })
+                    .build(k, layers),
+            );
+    }
+    body = body.child(
+        fields.child(
+            button("Add worktree")
+                .icon(&icons::PLUS)
+                .variant(ButtonVariant::Contrast)
+                .help("Create a folder beside the main repository")
+                .disabled(s.busy || !branch_ready || add_action(form).is_none())
+                .on_press(add_worktree)
+                .build(k)
+                .h(30.0)
+                .key("add-worktree"),
+        ),
+    );
+    if form.mode != WorktreeMode::Existing && form.start.as_deref() == Some(CUSTOM_REVISION) {
+        body = body.child(
+            TextInput::new(&form.revision)
+                .width(None)
+                .height(30.0)
                 .label("Starting revision")
-                .placeholder("Start at (HEAD)")
-                .on_edit(|s: &mut Desk| &mut s.worktrees.start)
+                .placeholder("Commit, tag, or revision")
+                .on_edit(|s: &mut Desk| &mut s.worktrees.revision)
+                .on_submit(|s: &mut Desk, _| add_worktree(s))
                 .disabled(s.busy)
                 .build(k)
-                .grow(1.0)
-                .key("worktree-start"),
+                .key("worktree-revision")
+                .autofocus(),
         );
     }
-    body = body
-        .child(
-            fields.child(
-                button("Add worktree")
-                    .disabled(s.busy || form.path.text.trim().is_empty() || !branch_ready)
-                    .on_press(|s: &mut Desk| {
-                        s.act(Action::AddWorktree {
-                            path: s.worktrees.path.text.trim().into(),
-                            mode: s.worktrees.mode,
-                            branch: if s.worktrees.mode == WorktreeMode::Existing {
-                                s.worktrees.existing.clone().unwrap_or_default()
-                            } else {
-                                s.worktrees.branch.text.trim().into()
-                            },
-                            start: s.worktrees.start.text.trim().into(),
-                        })
-                    })
-                    .build(k)
-                    .key("add-worktree"),
-            ),
-        )
-        .child(divider());
+    body = body.child(divider());
     if let Some(path) = &form.removing {
         return col().gap(8.0).child(heading("Remove worktree", 20.0)).child(label(format!("Remove {} and its directory, including ignored files? Git will check for uncommitted changes.", path.display()), 14.0, 500.0, INK).wrap_anywhere())
             .child(row().gap(8.0).child(command(k, "Remove worktree", Action::RemoveWorktree(path.clone()), s.busy))
@@ -133,10 +193,10 @@ pub(super) fn view(s: &Desk, data: &Snapshot, k: &Kit, layers: &mut Vec<El>) -> 
             .center_y()
             .child(label(name, 15.0, 600.0, INK).min_w(0.0).truncate());
         if tree.current {
-            title = title.child(branch_badge("Current"));
+            title = title.child(badge("Current", None));
         }
         if tree.main {
-            title = title.child(branch_badge("Main worktree"));
+            title = title.child(badge("Main worktree", None));
         }
         if !tree.head.is_empty() {
             title = title.child(label(
